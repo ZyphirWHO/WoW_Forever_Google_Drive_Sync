@@ -28,7 +28,7 @@ public sealed class SyncEngineTests : IDisposable
     // ---------------------------------------------------------------- push after close
 
     [Fact]
-    public void Push_happens_only_after_the_game_closes_and_the_10_second_wait()
+    public void Push_happens_only_after_the_game_closes_and_the_3_second_wait()
     {
         var (a, _) = TwoJoinedPcs();
 
@@ -40,11 +40,11 @@ public sealed class SyncEngineTests : IDisposable
         a.GameRunning = false;
         Assert.Equal(SyncOutcome.Waiting, a.Sync.Tick());       // exit seen
         Assert.True(a.Sync.State.PendingPush);
-        _world.Clock.Advance(TimeSpan.FromSeconds(5));
-        Assert.Equal(SyncOutcome.Waiting, a.Sync.Tick());       // still inside the 10 s wait
+        _world.Clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(SyncOutcome.Waiting, a.Sync.Tick());       // still inside the 3 s wait
         Assert.Equal("M1", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
 
-        _world.Clock.Advance(TimeSpan.FromSeconds(6));
+        _world.Clock.Advance(TimeSpan.FromSeconds(2));
         Assert.Equal(SyncOutcome.Pushed, a.Sync.Tick());
         Assert.Equal("M2", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
         Assert.False(a.Sync.State.PendingPush);
@@ -57,11 +57,65 @@ public sealed class SyncEngineTests : IDisposable
         a.GameRunning = true; a.Sync.Tick();
         a.WriteSetting(@"PLAYER#1\macros-cache.txt", "M2");
         a.GameRunning = false; a.Sync.Tick();
-        _world.Clock.Advance(TimeSpan.FromSeconds(5));
-        a.GameRunning = true;                                     // relaunched within 10 s
+        _world.Clock.Advance(TimeSpan.FromSeconds(2));
+        a.GameRunning = true;                                     // relaunched within the wait
         _world.Clock.Advance(TimeSpan.FromSeconds(10));
         Assert.Equal(SyncOutcome.Waiting, a.Sync.Tick());
         Assert.Equal("M1", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+    }
+
+    [Fact]
+    public void Between_quitting_and_the_upload_shutting_down_is_unsafe_then_the_upload_is_announced()
+    {
+        var (a, _) = TwoJoinedPcs();
+        int announced = 0;
+        a.Sync.UploadedAfterGame += _ => announced++;
+        a.GameRunning = true; a.Sync.Tick();
+        Assert.False(a.Sync.UploadDue);                           // playing: nothing to upload yet
+        Assert.True(a.Sync.WatchClosely);                         // but checked often, to notice the quit quickly
+        a.WriteSetting(@"PLAYER#1\macros-cache.txt", "M2");
+        a.GameRunning = false; a.Sync.Tick();
+        Assert.True(a.Sync.UploadDue);
+        _world.Clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Equal(SyncOutcome.Pushed, a.Sync.Tick());
+        Assert.False(a.Sync.UploadDue);
+        Assert.False(a.Sync.WatchClosely);
+        Assert.Equal(1, announced);
+        Assert.Equal(SyncOutcome.NothingToDo, a.Sync.Tick());
+        Assert.Equal(1, announced);                               // once per game session
+    }
+
+    [Fact]
+    public void Shutting_down_right_after_quitting_uploads_at_once()
+    {
+        var (a, _) = TwoJoinedPcs();
+        int announced = 0;
+        a.Sync.UploadedAfterGame += _ => announced++;
+        a.GameRunning = true; a.Sync.Tick();
+        a.WriteSetting(@"PLAYER#1\macros-cache.txt", "M2");
+        a.GameRunning = false;                                    // quit, and shut down before the next check
+
+        Assert.True(a.Sync.FinishUpload(TimeSpan.FromSeconds(5)));
+        Assert.Equal("M2", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+        Assert.False(a.Sync.UploadDue);
+        Assert.Equal(1, announced);
+    }
+
+    [Fact]
+    public void Shutting_down_leaves_a_running_game_and_a_pause_alone()
+    {
+        var (a, _) = TwoJoinedPcs();
+        a.GameRunning = true; a.Sync.Tick();
+        a.WriteSetting(@"PLAYER#1\macros-cache.txt", "M2");
+        Assert.False(a.Sync.FinishUpload(TimeSpan.FromSeconds(5)));   // still open: it may be writing
+        Assert.Equal("M1", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+
+        a.GameRunning = false; a.Sync.Tick();
+        a.Sync.Paused = true;
+        Assert.False(a.Sync.UploadDue);                                // paused on purpose: nothing to wait for
+        Assert.True(a.Sync.FinishUpload(TimeSpan.FromSeconds(5)));
+        Assert.Equal("M1", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+        Assert.True(a.Sync.State.PendingPush);                         // uploaded after the pause
     }
 
     [Fact]

@@ -2,6 +2,7 @@ using System.Text.Json;
 using InterfaceSync.Core.Abstractions;
 using InterfaceSync.Core.Backup;
 using InterfaceSync.Core.Detection;
+using InterfaceSync.Core.Localization;
 using InterfaceSync.Core.Logging;
 using InterfaceSync.Core.Settings;
 using InterfaceSync.Core.Sync;
@@ -28,7 +29,7 @@ public sealed class AppPaths
 /// <summary>The tray icon's colour.</summary>
 public enum OverallState { InSync, Syncing, Waiting, NeedsAttention, Paused }
 
-public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded }
+public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded, Uploaded }
 
 /// <summary>Something the player needs to act on (shown as a Windows notification).</summary>
 public sealed record Notice(NoticeKind Kind, string Title, string Message);
@@ -206,6 +207,45 @@ public sealed class SyncService
         CheckLog();
         UpdateOverall();
     }
+
+    /// <summary>
+    /// Settings the game wrote as it closed still have to be uploaded: shutting down now would leave them behind.
+    /// </summary>
+    public bool UploadDue => Volatile.Read(ref _workers).Any(w => w.UploadDue);
+
+    /// <summary>A game is running or just closed: the app checks every couple of seconds instead of every 15.</summary>
+    public bool WatchClosely => Volatile.Read(ref _workers).Any(w => w.WatchClosely);
+
+    /// <summary>How long until the next check.</summary>
+    public TimeSpan NextPollIn => WatchClosely ? FastPollInterval : PollInterval;
+
+    public static readonly TimeSpan FastPollInterval = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// The computer is shutting down (or the app is quitting): uploads what a closed game left behind now, waiting at
+    /// most <paramref name="wait"/>. True when nothing is left to upload.
+    /// </summary>
+    public bool FinishUploads(TimeSpan wait)
+    {
+        var until = _clock.UtcNow + wait;
+        bool done = true;
+        if (!Monitor.TryEnter(_gate, wait)) return !UploadDue;
+        try
+        {
+            foreach (var w in _workers)
+            {
+                var left = until - _clock.UtcNow;
+                done &= w.FinishUpload(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+            }
+        }
+        finally { Monitor.Exit(_gate); }
+        UpdateOverall();
+        return done;
+    }
+
+    private void OnUploadedAfterGame(VersionSync w) =>
+        Raise(new Notice(NoticeKind.Uploaded, L.T("Your settings are uploaded"),
+            L.F("{0}: safe to shut down once {1} has finished uploading (usually a few seconds).", w.Version.Key, ProviderName)));
 
     public void SyncNow()
     {
@@ -624,6 +664,7 @@ public sealed class SyncService
                     () => Watcher.IsRunning(version), _timing) { Paused = Settings.Paused };
                 worker.Activity += OnActivity;
                 worker.GameStarted += OnGameStarted;
+                worker.UploadedAfterGame += OnUploadedAfterGame;
                 worker.ProgressChanged += _ => UpdateOverall();
                 workers.Add(worker);
             }

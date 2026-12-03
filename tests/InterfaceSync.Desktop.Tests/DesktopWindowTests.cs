@@ -366,6 +366,7 @@ public sealed class DesktopWindowTests : IDisposable
         panel.Refresh();
         Dispatcher.UIThread.RunJobs();
         Assert.Equal("Everything is in sync", panel.Headline);
+        Assert.EndsWith("safe to shut down", panel.Detail);
         Assert.Contains(panel.RecentTexts, t => t.StartsWith("Uploaded"));
         Assert.Equal(3, AppIcons.SyncingFrames.Count);
         panel.Close();

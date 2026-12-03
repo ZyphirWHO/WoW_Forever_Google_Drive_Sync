@@ -17,6 +17,17 @@ there to your other computers. Your cloud app does the uploading; Interface Sync
 same settings and Interface Sync can't merge them; it then asks you which copy to keep (the other is kept as a
 backup).
 
+## Can I shut down right after quitting the game?
+
+Yes. Your settings are uploaded a few seconds after the game closes; the Interface Sync menu by the clock says
+"Uploading your settings: don't shut down yet" until then, and "In sync: safe to shut down" after. On Windows, if
+you shut down sooner, Windows waits while Interface Sync finishes (you'll see "Uploading your WoW settings…" on the
+"closing apps" screen for a moment); on a Mac, logging out or shutting down waits the same way.
+
+Your cloud app (Google Drive, OneDrive, Dropbox, iCloud Drive) then sends the files to the internet, which usually
+takes a few seconds more. If the computer turns off before it does, it finishes the next time the computer starts,
+so start that computer once before playing on another one.
+
 ## "Settings changed in two places"
 
 Both computers changed the settings since they last synced. Open Interface Sync, click **Choose which to keep**,

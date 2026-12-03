@@ -127,7 +127,8 @@ internal sealed class TrayPanel : Window
         var last = StatusWords.LastSynced(service.Workers);
         var busy = service.Workers.FirstOrDefault(w => w.Progress != null);
         _detail.Text = busy != null ? $"{busy.Version.FolderName}: {StatusWords.ProgressText(busy)}"
-            : service.State == OverallState.InSync ? L.F("Last synced {0}", StatusWords.Ago(last, now))
+            : service.UploadDue ? StatusWords.ShutdownLine(service)
+            : service.State == OverallState.InSync ? L.F("Last synced {0}", StatusWords.Ago(last, now)) + " · " + L.T("safe to shut down")
             : StatusWords.StateText(service, now);
         var icon = Ui.Icon(Ui.ToneIcon(tone), 20, Ui.ToneBrush(tone));
         icon.HorizontalAlignment = HorizontalAlignment.Center;
@@ -178,5 +179,6 @@ internal sealed class TrayPanel : Window
 
     /// <summary>For tests.</summary>
     internal string Headline => _headline.Text ?? "";
+    internal string Detail => _detail.Text ?? "";
     internal IReadOnlyList<string> RecentTexts => _recentTexts;
 }

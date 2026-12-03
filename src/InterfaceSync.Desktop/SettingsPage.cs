@@ -199,7 +199,7 @@ internal sealed class SettingsPage : Page
         yield return Row(Ui.Info, L.T("Notifications"),
             Os.IsMac
                 ? L.T("\"Only when needed\": settings changed in two places, a sync problem, or an update (shown at the top of the menu, and the status window opens for a choice). \"All\" also notes downloads.")
-                : L.T("\"Only when needed\": settings changed in two places, a sync problem, or an update. \"All\" also tells you when settings arrive from another computer. The tray icon always shows the state."),
+                : L.T("\"Only when needed\": settings changed in two places, a sync problem, an update, and when your settings are uploaded after you quit the game (so you know it's safe to shut down). \"All\" also tells you when settings arrive from another computer."),
             Choice(L.T("Notifications"), [L.T("All"), L.T("Only when needed"), L.T("None")], (int)Service.Settings.Notifications,
                 i => { Service.SavePreference(s => s.Notifications = (NotificationLevel)i); _key = ""; Refresh(); }));
     }

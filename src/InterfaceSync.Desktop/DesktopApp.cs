@@ -25,7 +25,8 @@ internal sealed class DesktopApp : Application, IAppHost
     private TrayIcon? _tray;
     private TrayPanel? _panel;
     private MainWindow? _main;
-    private NativeMenuItem? _pauseItem, _darkItem;
+    private NativeMenuItem? _pauseItem, _darkItem, _statusItem;
+    private ShutdownGuard? _shutdownGuard;
     private IStartAtLogin? _startup;
     private static readonly HttpClient Http = new();
     private string? _announcedUpdate;
@@ -93,6 +94,10 @@ internal sealed class DesktopApp : Application, IAppHost
 
         BuildTray();
         ListenForShowRequests();
+        // Shutting down right after quitting the game: upload first (Windows asks programs; a Mac asks the app to quit).
+        _shutdownGuard = ShutdownGuard.Start(() => Service.UploadDue, () => Service.FinishUploads(TimeSpan.FromSeconds(20)),
+            L.T("Uploading your WoW settings…"), m => _log.Info(m));
+        desktop.ShutdownRequested += (_, _) => FinishUploadsBeforeExit();
         Run(Service.Start, AfterStart);
     }
 
@@ -126,6 +131,10 @@ internal sealed class DesktopApp : Application, IAppHost
         FillPauseMenu();
         _darkItem = new NativeMenuItem(L.T("Dark mode")) { ToggleType = NativeMenuItemToggleType.CheckBox, IsChecked = Look.IsDark };
         _darkItem.Click += (_, _) => ToggleTheme(this);
+        // The state in words, and whether it's safe to shut down (not clickable).
+        _statusItem = new NativeMenuItem(L.T("Starting…")) { IsEnabled = false };
+        menu.Items.Add(_statusItem);
+        menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item(L.F("Open {0}", ProductInfo.Name), () => ShowMain()));
         menu.Items.Add(Item(L.T("Sync now"), () => Run(Service.SyncNow)));
         menu.Items.Add(_pauseItem);
@@ -217,14 +226,34 @@ internal sealed class DesktopApp : Application, IAppHost
         StartPolling();
     }
 
-    private void StartPolling() => _timer ??= new Timer(_ => Poll(), null, TimeSpan.Zero, SyncService.PollInterval);
+    /// <summary>Every 15 seconds, or every 2 while a game runs or just closed, so its settings upload within seconds.</summary>
+    private void StartPolling() => _timer ??= new Timer(_ => Poll(), null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
 
     private void Poll()
     {
-        if (Interlocked.Exchange(ref _busy, 1) == 1) return;
+        if (Interlocked.Exchange(ref _busy, 1) == 1) { Next(SyncService.FastPollInterval); return; }
         try { Service.Poll(); _ = Updater?.CheckIfDueAsync(); }
         catch (Exception e) { _log?.Error($"Unexpected error while syncing: {e}"); }
         finally { Interlocked.Exchange(ref _busy, 0); }
+        Next(Service.NextPollIn);
+    }
+
+    private void Next(TimeSpan due)
+    {
+        try { _timer?.Change(due, Timeout.InfiniteTimeSpan); }
+        catch (ObjectDisposedException) { }   // quitting
+    }
+
+    /// <summary>The app is quitting or the computer is shutting down: upload what a closed game left behind first.</summary>
+    private void FinishUploadsBeforeExit()
+    {
+        try
+        {
+            if (Service?.UploadDue != true) return;
+            _log?.Info("Closing with settings still to upload: uploading them first.");
+            Service.FinishUploads(TimeSpan.FromSeconds(20));
+        }
+        catch (Exception e) { _log?.Error($"Upload before closing failed: {e.Message}"); }
     }
 
     public void Run(Action work, Action? afterOnUi = null)
@@ -284,8 +313,11 @@ internal sealed class DesktopApp : Application, IAppHost
             bool syncing = Service.State == OverallState.Syncing;
             if (syncing != _animation.IsEnabled) _animation.IsEnabled = syncing;
             if (!syncing) _tray.Icon = AppIcons.For(Service.State);
-            _tray.ToolTipText = StatusWords.Tooltip(StatusWords.StateText(Service, DateTime.UtcNow), StatusWords.LastSynced(Service.Workers), DateTime.UtcNow);
+            _tray.ToolTipText = Service.UploadDue
+                ? $"{ProductInfo.Name}: {L.T("uploading, don't shut down yet")}"
+                : StatusWords.Tooltip(StatusWords.StateText(Service, DateTime.UtcNow), StatusWords.LastSynced(Service.Workers), DateTime.UtcNow);
         }
+        if (_statusItem != null) _statusItem.Header = StatusWords.ShutdownLine(Service) ?? StatusWords.StateText(Service, DateTime.UtcNow);
         if (_pauseItem != null) _pauseItem.Header = Service.Settings.Paused ? L.T("Syncing paused") : L.T("Pause syncing");
         if (_panel?.IsVisible == true) _panel.Refresh();
         _main?.Refresh();
@@ -315,6 +347,7 @@ internal sealed class DesktopApp : Application, IAppHost
     private void ShowNotice(Notice notice)
     {
         if (!SyncService.ShouldShow(notice.Kind, Service.Settings.Notifications)) return;
+        if (notice.Kind == NoticeKind.Uploaded && !Os.IsWindows) return;   // the menu-bar panel says it instead
         (string, NoticeAction)? button = notice.Kind switch
         {
             NoticeKind.Conflict => (L.T("Choose which to keep…"), NoticeAction.ChooseWhichToKeep),
@@ -409,6 +442,7 @@ internal sealed class DesktopApp : Application, IAppHost
         _timer?.Dispose();
         // Let an in-flight copy finish (at most 30 s) so nothing is left half-done.
         SpinWait.SpinUntil(() => Volatile.Read(ref _busy) == 0, TimeSpan.FromSeconds(30));
+        FinishUploadsBeforeExit();
         _log?.Info($"{ProductInfo.Name} stopped.");
         if (_tray != null) _tray.IsVisible = false;
         _panel?.Close();

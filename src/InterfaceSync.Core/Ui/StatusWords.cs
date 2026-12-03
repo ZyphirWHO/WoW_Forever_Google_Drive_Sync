@@ -91,6 +91,17 @@ public static class StatusWords
         return DateTime.SpecifyKind(target, DateTimeKind.Local).ToUniversalTime();
     }
 
+    /// <summary>
+    /// Whether it's safe to shut the computer down, for the tray menu and panel: "Uploading your settings: don't shut
+    /// down yet" between quitting the game and the upload, "In sync: safe to shut down" after. Null when neither fits
+    /// (paused, a problem: the state says what's going on).
+    /// </summary>
+    public static string? ShutdownLine(Service.SyncService service) =>
+        service.UploadDue ? L.T("Uploading your settings: don't shut down yet")
+        : service.Workers.Any(w => w.Status == SyncStatus.GameRunning) ? L.T("Game running: your settings upload when you quit")
+        : service.State == OverallState.InSync ? L.T("In sync: safe to shut down")
+        : null;
+
     /// <summary>Tray tooltip: "Interface Sync: in sync, synced 5 minutes ago" (at most 63 characters on Windows).</summary>
     public static string Tooltip(string stateText, DateTime? lastSyncedUtc, DateTime nowUtc)
     {

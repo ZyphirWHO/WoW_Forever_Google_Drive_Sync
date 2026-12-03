@@ -41,8 +41,11 @@ public enum SyncOutcome
 /// <summary>Timing rules, kept together so tests can see them.</summary>
 public sealed class SyncTiming
 {
-    /// <summary>Wait after the game closes before pushing, so WoW finishes writing.</summary>
-    public TimeSpan WaitAfterClose { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// Wait after the game closes before pushing. WoW has written everything by the time its process ends; this is a
+    /// short margin, kept small because players often shut the computer down right after quitting.
+    /// </summary>
+    public TimeSpan WaitAfterClose { get; init; } = TimeSpan.FromSeconds(3);
 
     /// <summary>Pull only when the cloud's newest file is at least this much newer than the local newest.</summary>
     public TimeSpan PullMargin { get; init; } = TimeSpan.FromMinutes(2);
@@ -143,6 +146,61 @@ public sealed class VersionSync
     /// <summary>Raised when the game is seen starting (to check whether it was just updated).</summary>
     public event Action<VersionSync>? GameStarted;
 
+    /// <summary>Raised when the settings the game wrote as it closed have been uploaded.</summary>
+    public event Action<VersionSync>? UploadedAfterGame;
+
+    private bool _afterGame;   // the game closed and its settings haven't been uploaded yet
+
+    /// <summary>
+    /// The game closed and its settings still have to be uploaded (not while paused or waiting for the player to
+    /// choose which settings to keep): shutting the computer down now would leave them behind.
+    /// </summary>
+    public bool UploadDue =>
+        !Paused && State.Conflict == null && (State.PendingPush || Status is SyncStatus.WaitingAfterClose or SyncStatus.Syncing);
+
+    /// <summary>The game is running or just closed: worth checking every couple of seconds rather than every 15.</summary>
+    public bool WatchClosely => UploadDue || Status is SyncStatus.GameRunning;
+
+    /// <summary>
+    /// Uploads what the game left behind right away, without the after-close wait (the computer is shutting down).
+    /// Does nothing while the game still runs. True when nothing is left to upload.
+    /// </summary>
+    public bool FinishUpload(TimeSpan wait)
+    {
+        if (!Monitor.TryEnter(_gate, wait)) return !UploadDue;
+        try
+        {
+            if (!UploadDue && !_wasRunning) return true;
+            if (_isGameRunning()) return false;     // still open: whatever it writes is uploaded when it next starts
+            if (_wasRunning)
+            {
+                // closed since the last look (the player quit and shut down at once)
+                _wasRunning = false;
+                _afterGame = true;
+                State.PendingPush = true;
+                Save();
+            }
+            if (Paused || State.Conflict != null) return true;
+            _closedAtUtc = null;
+            _log.Info($"{Name}: the computer is shutting down or {ProductInfo.Name} is closing: uploading now.");
+            AfterGame(Guard(() => Evaluate(manual: false)));
+            return !UploadDue;
+        }
+        finally { Monitor.Exit(_gate); }
+    }
+
+    private SyncOutcome AfterGame(SyncOutcome outcome)
+    {
+        if (outcome is SyncOutcome.Waiting or SyncOutcome.Busy) return outcome;
+        if (_afterGame && outcome == SyncOutcome.Pushed)
+        {
+            try { UploadedAfterGame?.Invoke(this); }
+            catch (Exception e) { _log.Warn($"{Name}: {e.Message}"); }
+        }
+        _afterGame = false;
+        return outcome;
+    }
+
     private void Record(ActivityEntry entry)
     {
         try { Activity?.Invoke(entry); }
@@ -201,6 +259,7 @@ public sealed class VersionSync
             {
                 _wasRunning = false;
                 _closedAtUtc = now;
+                _afterGame = true;
                 State.PendingPush = true; // survives a reboot during the wait
                 Save();
                 if (Paused)
@@ -230,7 +289,7 @@ public sealed class VersionSync
                 return SyncOutcome.NothingToDo;
             }
 
-            return Guard(() => Evaluate(manual: false));
+            return AfterGame(Guard(() => Evaluate(manual: false)));
         }
         finally
         {
@@ -250,7 +309,7 @@ public sealed class VersionSync
             }
             if (State.Conflict != null) return SyncOutcome.Conflict;
             _closedAtUtc = null;
-            return Guard(() => Evaluate(manual: true));
+            return AfterGame(Guard(() => Evaluate(manual: true)));
         }
     }
 
