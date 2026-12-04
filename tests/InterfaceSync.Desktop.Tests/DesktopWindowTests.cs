@@ -88,6 +88,13 @@ public sealed class DesktopWindowTests : IDisposable
         Dispatcher.UIThread.RunJobs();
 
         Assert.True(window.IsFinished);
+        if (Os.IsMac) Assert.Contains("menu bar", window.Afterword);
+        else
+        {
+            Assert.Contains("by the clock", window.Afterword);
+            Assert.DoesNotContain("menu", window.Afterword);
+            Assert.DoesNotContain("macOS", window.Afterword);
+        }
         var result = Assert.Single(window.Results);
         Assert.StartsWith($"_retail_: Done. Google Drive had no settings for this version yet, so this {Os.Machine}'s were uploaded.", result);
         Assert.Equal("mac settings", File.ReadAllText(Path.Combine(myDrive, "InterfaceSync", "_retail_", "WTF-Account", "PLAYER#1", "macros-cache.txt")));
@@ -442,6 +449,28 @@ public sealed class DesktopWindowTests : IDisposable
         Assert.Equal("Updates", settings.CurrentSection);
         Assert.Contains("Get beta versions", AllTexts(settings));
         window.AllowClose();
+    }
+
+    [AvaloniaFact]
+    public void Choose_which_to_keep_names_this_kind_of_computer()
+    {
+        var c = new InterfaceSync.Core.Sync.ConflictInfo
+        {
+            Reason = "Settings changed on this PC and on another PC since the last sync.",
+            LocalMachine = "GAMING-RIG", CloudPushedBy = "LAPTOP",
+            LocalNewestUtc = DateTime.UtcNow.AddHours(-18), CloudNewestUtc = DateTime.UtcNow.AddHours(-1),
+        };
+        var w = Dialogs.ChooseKeep("_retail_", c, _ => { });
+        w.Show();
+        Dispatcher.UIThread.RunJobs();
+        var texts = AllTexts(w);
+        var other = Os.IsMac ? "PC" : "Mac";
+        Assert.Contains($"This {Os.Machine} (GAMING-RIG)", texts);
+        Assert.Contains(AllButtons(w), b => ButtonText(b) == $"Keep this {Os.Machine}'s settings");
+        Assert.Contains($"Settings changed on this {Os.Machine} and on another computer since the last sync.", texts);
+        Assert.DoesNotContain(texts, t => t.Contains($"this {other}", StringComparison.OrdinalIgnoreCase) || t.Contains($"This {other}"));
+        Assert.Contains("Cloud copy (from LAPTOP)", texts);
+        w.Close();
     }
 
     [AvaloniaFact]

@@ -22,7 +22,7 @@ public static class L
     /// </summary>
     public static readonly string[] Implicit =
     [
-        "General", "Sync", "Cloud", "Backups", "Updates", "Advanced",
+        "General", "Sync", "Cloud", "Backups", "Updates", "Advanced", "Welcome", "Your setup", "Your settings",
         "Key bindings", "Macros", "Enabled addons", "Window layout", "Chat windows", "Game options", "Edit Mode layouts",
         "Other settings", "Game interface",
         "In sync", "Paused", "Syncing", "Waiting", "Waiting: game running", "World of Warcraft not found",

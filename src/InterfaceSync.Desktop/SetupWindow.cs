@@ -6,6 +6,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using InterfaceSync.Core;
 using InterfaceSync.Core.Detection;
+using InterfaceSync.Core.Localization;
 using InterfaceSync.Core.Logging;
 using InterfaceSync.Core.Platform;
 using InterfaceSync.Core.Service;
@@ -41,7 +42,7 @@ internal sealed class SetupWindow : Window
     private readonly StackPanel _choicesPage = new();
     private readonly StackPanel _finalPage = new();
     private readonly StackPanel _progressPage = new() { IsVisible = false };
-    private readonly TextBlock _progressHeading = Ui.Text("Running the first sync...", 20, FontWeight.SemiBold, bottom: 10);
+    private readonly TextBlock _progressHeading = Ui.Text(L.T("Running the first sync..."), 20, FontWeight.SemiBold, bottom: 10);
     private readonly StackPanel _results = new() { Spacing = 4 };
     private readonly ProgressBar _bar = new() { IsIndeterminate = true, Margin = new Thickness(0, 10, 0, 10) };
     private readonly TextBlock _afterword = Ui.Text("", 13, brush: "InterfaceSyncMuted");
@@ -52,29 +53,30 @@ internal sealed class SetupWindow : Window
     private bool _canStart, _syncing, _syncStarted, _filling;
     private readonly TextBlock _bannerSubtitle;
 
-    internal static readonly string HowItWorks =
-        $"• When you quit the game, this {Os.Machine}'s interface settings (keybindings, macros, addon settings) are copied to your cloud folder.\n" +
-        "• When you open another computer, it copies in the newer settings before you play.\n" +
-        "• Quit the game on one computer before playing on another. Every change is backed up first, and nothing is synced while the game runs.";
+    internal static string HowItWorks =>
+        (Os.IsMac ? L.T("• When you quit the game, this Mac's interface settings (keybindings, macros, addon settings) are copied to your cloud folder.")
+                  : L.T("• When you quit the game, this PC's interface settings (keybindings, macros, addon settings) are copied to your cloud folder.")) + "\n" +
+        L.T("• When you open another computer, it copies in the newer settings before you play.") + "\n" +
+        L.T("• Quit the game on one computer before playing on another. Every change is backed up first, and nothing is synced while the game runs.");
 
     public SetupWindow(IAppHost host, IStartAtLogin? startAtLogin = null)
     {
         _startup = startAtLogin;
         _host = host;
-        Title = $"{ProductInfo.Name} setup";
+        Title = L.F("{0} setup", ProductInfo.Name);
         Icon = AppIcons.App;
         Width = 700;
         Height = 760;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-        _back = Ui.Button("Back", () => ShowPage(_pageIndex - 1));
-        _cancel = Ui.Button("Cancel", Close, ButtonKind.Ghost);
-        _next = Ui.Button("Next", Next, ButtonKind.Primary);
+        _back = Ui.Button(L.T("Back"), () => ShowPage(_pageIndex - 1));
+        _cancel = Ui.Button(L.T("Cancel"), Close, ButtonKind.Ghost);
+        _next = Ui.Button(L.T("Next"), Next, ButtonKind.Primary);
         _next.IsDefault = true;
-        _finish = Ui.Button("Finish", () => { Started = true; Close(); }, ButtonKind.Primary);
+        _finish = Ui.Button(L.T("Finish"), () => { Started = true; Close(); }, ButtonKind.Primary);
         _finish.IsVisible = false;
         _finish.IsEnabled = false;
-        (var banner, _bannerSubtitle) = Brand.Banner($"Welcome! Let's set up {ProductInfo.Name} on this {Os.Machine}.", () => DesktopApp.ToggleTheme(_host));
+        (var banner, _bannerSubtitle) = Brand.Banner(Os.IsMac ? L.F("Welcome! Let's set up {0} on this Mac.", ProductInfo.Name) : L.F("Welcome! Let's set up {0} on this PC.", ProductInfo.Name), () => DesktopApp.ToggleTheme(_host));
 
         BuildPages();
         var pages = new StackPanel { Margin = new Thickness(28, 8, 28, 16) };
@@ -132,40 +134,42 @@ internal sealed class SetupWindow : Window
 
     private void BuildPages()
     {
-        _welcomePage.Children.Add(PageTitle($"Welcome to {ProductInfo.Name}"));
-        _welcomePage.Children.Add(Lead("Keep your keybindings, macros and addon settings the same on every computer you play on. Setup takes about a minute."));
-        _welcomePage.Children.Add(Feature(Ui.Cloud, "Saved when you quit",
-            $"When you quit the game, this {Os.Machine}'s interface settings are copied to your own cloud folder (Google Drive, OneDrive, Dropbox or iCloud Drive)."));
-        _welcomePage.Children.Add(Feature(Ui.Sync, "Ready on every computer", "When you open another computer, it copies in the newer settings before you play."));
-        _welcomePage.Children.Add(Feature(Ui.Shield, "Safe by design",
-            "Quit the game on one computer before playing on another. Every change is backed up first, and nothing is synced while the game runs. " +
-            "Your game files and addons themselves are never touched."));
+        _welcomePage.Children.Add(PageTitle(L.F("Welcome to {0}", ProductInfo.Name)));
+        _welcomePage.Children.Add(Lead(L.T("Keep your keybindings, macros and addon settings the same on every computer you play on. Setup takes about a minute.")));
+        _welcomePage.Children.Add(Feature(Ui.Cloud, L.T("Saved when you quit"), Os.IsMac
+            ? L.T("When you quit the game, this Mac's interface settings are copied to your own cloud folder (Google Drive, OneDrive, Dropbox or iCloud Drive).")
+            : L.T("When you quit the game, this PC's interface settings are copied to your own cloud folder (Google Drive, OneDrive, Dropbox or iCloud Drive).")));
+        _welcomePage.Children.Add(Feature(Ui.Sync, L.T("Ready on every computer"), L.T("When you open another computer, it copies in the newer settings before you play.")));
+        _welcomePage.Children.Add(Feature(Ui.Shield, L.T("Safe by design"),
+            L.T("Quit the game on one computer before playing on another. Every change is backed up first, and nothing is synced while the game runs. " +
+                "Your game files and addons themselves are never touched.")));
 
-        _setupPage.Children.Add(PageTitle("Check what was found"));
-        _setupPage.Children.Add(Lead($"{ProductInfo.Name} looked for World of Warcraft and your cloud folder on this {Os.Machine}. If anything is wrong, change it here."));
+        _setupPage.Children.Add(PageTitle(L.T("Check what was found")));
+        _setupPage.Children.Add(Lead(Os.IsMac ? L.F("{0} looked for World of Warcraft and your cloud folder on this Mac. If anything is wrong, change it here.", ProductInfo.Name)
+                                    : L.F("{0} looked for World of Warcraft and your cloud folder on this PC. If anything is wrong, change it here.", ProductInfo.Name)));
         _setupPage.Children.Add(Ui.Card(
-            Ui.Header(Ui.Game, "World of Warcraft", Ui.Button("Change...", () => _ = ChooseWow())),
-            _wowPath, Ui.Text("Game versions to sync", 13, FontWeight.SemiBold), _versions));
+            Ui.Header(Ui.Game, "World of Warcraft", Ui.Button(L.T("Change..."), () => _ = ChooseWow())),
+            _wowPath, Ui.Text(L.T("Game versions to sync"), 13, FontWeight.SemiBold), _versions));
         _setupPage.Children.Add(Ui.Card(
-            Ui.Header(Ui.Cloud, "Cloud folder", Ui.Button("Change...", () => _ = ChooseCloud())),
-            _provider, Ui.Text("Your settings are kept in", 13, FontWeight.SemiBold), _cloudPath));
+            Ui.Header(Ui.Cloud, L.T("Cloud folder"), Ui.Button(L.T("Change..."), () => _ = ChooseCloud())),
+            _provider, Ui.Text(L.T("Your settings are kept in"), 13, FontWeight.SemiBold), _cloudPath));
         _setupPage.Children.Add(_notes);
 
-        _choicesPage.Children.Add(PageTitle($"Which settings should this {Os.Machine} use?"));
+        _choicesPage.Children.Add(PageTitle(Os.IsMac ? L.T("Which settings should this Mac use?") : L.T("Which settings should this PC use?")));
         _choicesPage.Children.Add(_choicesIntro);
         _choicesPage.Children.Add(_choicesPanel);
 
-        _finalPage.Children.Add(PageTitle("Almost done"));
-        _finalPage.Children.Add(Lead("A couple of preferences, then the first sync runs."));
+        _finalPage.Children.Add(PageTitle(L.T("Almost done")));
+        _finalPage.Children.Add(Lead(L.T("A couple of preferences, then the first sync runs.")));
         if (_startup != null)
         {
             var why = _startup.CannotEnableReason;
             _startAtLogin.IsChecked = why == null;
             _startAtLogin.IsEnabled = why == null;
-            _startAtLoginNote.Text = why ?? $"Open {ProductInfo.Name} when you log in (recommended), so your settings are always synced when you quit the game.";
-            _finalPage.Children.Add(Ui.Card(Ui.Header(Ui.Power, "Start automatically", _startAtLogin), _startAtLoginNote));
+            _startAtLoginNote.Text = why ?? L.F("Open {0} when you log in (recommended), so your settings are always synced when you quit the game.", ProductInfo.Name);
+            _finalPage.Children.Add(Ui.Card(Ui.Header(Ui.Power, L.T("Start automatically"), _startAtLogin), _startAtLoginNote));
         }
-        _finalPage.Children.Add(Ui.Card(Ui.Header(Ui.Check, "Ready to sync"), _summary));
+        _finalPage.Children.Add(Ui.Card(Ui.Header(Ui.Check, L.T("Ready to sync")), _summary));
 
         _progressPage.Children.Add(_progressHeading);
         _progressPage.Children.Add(Ui.CardOf(_results));
@@ -179,7 +183,7 @@ internal sealed class SetupWindow : Window
         _pageIndex = Math.Clamp(index, 0, Pages.Length - 1);
         var current = Pages[_pageIndex];
         foreach (var page in AllPages) page.IsVisible = page == current;
-        _stepsHost.Child = Ui.Steps(StepNames, _pageIndex);
+        _stepsHost.Child = Ui.Steps([.. StepNames.Select(L.T)], _pageIndex);
         if (current == _finalPage) UpdateSummary();
         UpdateFooter();
     }
@@ -189,7 +193,7 @@ internal sealed class SetupWindow : Window
         if (_syncStarted || _pageIndex < 0) return;
         bool last = _pageIndex == Pages.Length - 1;
         _back.IsVisible = _pageIndex > 0;
-        _next.Content = last ? "Start syncing" : "Next";
+        _next.Content = last ? L.T("Start syncing") : L.T("Next");
         _next.IsEnabled = _pageIndex == 0 || _canStart;
     }
 
@@ -204,8 +208,8 @@ internal sealed class SetupWindow : Window
         var versions = _choices.Where(c => c.Box.IsChecked == true).Select(c => c.Version.FolderName).ToList();
         var provider = Service.Drive?.Provider.DisplayName() ?? Service.EffectiveProvider().DisplayName();
         _summary.Text = versions.Count == 0
-            ? "No game version is ticked. Go back and tick at least one."
-            : $"{string.Join(", ", versions)} will sync through {provider}. Click Start syncing to run the first sync now.";
+            ? L.T("No game version is ticked. Go back and tick at least one.")
+            : L.F("{0} will sync through {1}. Click Start syncing to run the first sync now.", string.Join(", ", versions), provider);
     }
 
     private sealed record VersionChoice(GameVersion Version, CheckBox Box);
@@ -215,7 +219,7 @@ internal sealed class SetupWindow : Window
     {
         var wow = Service.Wow;
         var drive = Service.Drive;
-        _wowPath.Text = wow is { Found: true } ? string.Join("\n", wow.Installs.Select(i => i.Root)) : "Not found: choose its folder";
+        _wowPath.Text = wow is { Found: true } ? string.Join("\n", wow.Installs.Select(i => i.Root)) : L.T("Not found: choose its folder");
 
         _choices.Clear();
         _versions.Children.Clear();
@@ -229,23 +233,24 @@ internal sealed class SetupWindow : Window
             _choices.Add(new VersionChoice(v, box));
             _versions.Children.Add(box);
         }
-        if (_choices.Count == 0) _versions.Children.Add(Ui.Text($"No game version that has been played on this {Os.Machine} was found.", 12, brush: "InterfaceSyncMuted"));
+        if (_choices.Count == 0) _versions.Children.Add(Ui.Text(Os.IsMac ? L.T("No game version that has been played on this Mac was found.") : L.T("No game version that has been played on this PC was found."), 12, brush: "InterfaceSyncMuted"));
 
         var provider = drive?.Provider ?? Service.EffectiveProvider();
         var all = Service.DetectAllProviders();
         _filling = true;
-        _provider.ItemsSource = CloudProviders.All.Select(p => all[p].Found ? p.DisplayName() : $"{p.DisplayName()} (not found on this {Os.Machine})").ToList();
+        _provider.ItemsSource = CloudProviders.All.Select(p => all[p].Found ? p.DisplayName() : Os.IsMac ? L.F("{0} (not found on this Mac)", p.DisplayName()) : L.F("{0} (not found on this PC)", p.DisplayName())).ToList();
         _provider.SelectedIndex = Array.IndexOf(CloudProviders.All, provider);
         _filling = false;
         _cloudPath.Text = drive is { Found: true }
             ? PathUtil.Join(drive.MyDrivePath!, CloudLayout.AppFolderName)
-            : $"Not found: choose your {provider.DisplayName()} folder";
+            : L.F("Not found: choose your {0} folder", provider.DisplayName());
 
         var notes = new List<string>();
         if (notLaunched.Count > 0)
-            notes.Add($"Not shown because they haven't been played on this {Os.Machine} yet: {string.Join(", ", notLaunched)}.");
+            notes.Add(Os.IsMac ? L.F("Not shown because they haven't been played on this Mac yet: {0}.", string.Join(", ", notLaunched))
+                              : L.F("Not shown because they haven't been played on this PC yet: {0}.", string.Join(", ", notLaunched)));
         if (drive is { Found: true })
-            notes.Add($"{drive.Provider.DisplayName()} can keep files online-only. {drive.Provider.KeepOfflineHint(Os.Host)}");
+            notes.Add(L.F("{0} can keep files online-only.", drive.Provider.DisplayName()) + " " + drive.Provider.KeepOfflineHint(Os.Host));
         _notes.Text = string.Join("\n\n", notes);
         _notes.IsVisible = notes.Count > 0;
         FillChoices();
@@ -261,8 +266,11 @@ internal sealed class SetupWindow : Window
         var previews = Service.PreviewFirstSync().Where(p => p.NeedsChoice).ToList();
         _choicesPanel.IsVisible = previews.Count > 0;
         if (previews.Count == 0) return;
-        _choicesIntro.Text = $"{previews[0].ProviderName} already has settings from another computer. For each game version, pick which settings " +
-                             $"this {Os.Machine} should use. The newer copy is picked for you, and the other is backed up either way.";
+        _choicesIntro.Text = Os.IsMac
+            ? L.F("{0} already has settings from another computer. For each game version, pick which settings this Mac should use. " +
+                  "The newer copy is picked for you, and the other is backed up either way.", previews[0].ProviderName)
+            : L.F("{0} already has settings from another computer. For each game version, pick which settings this PC should use. " +
+                  "The newer copy is picked for you, and the other is backed up either way.", previews[0].ProviderName);
         foreach (var p in previews)
         {
             var group = $"first-sync-{p.Version}";
@@ -290,7 +298,7 @@ internal sealed class SetupWindow : Window
 
     private async Task ChooseWow()
     {
-        var path = await PickFolder("Choose your World of Warcraft folder (the one that contains _retail_)");
+        var path = await PickFolder(L.T("Choose your World of Warcraft folder (the one that contains _retail_)"));
         if (path == null) return;
         Service.Settings.WowInstallOverride = path;
         Service.SaveSettings(Service.Settings);
@@ -300,7 +308,7 @@ internal sealed class SetupWindow : Window
     private async Task ChooseCloud()
     {
         var provider = Service.EffectiveProvider();
-        var path = await PickFolder(provider == CloudProvider.GoogleDrive ? "Choose your Google Drive \"My Drive\" folder" : $"Choose your {provider.DisplayName()} folder");
+        var path = await PickFolder(provider == CloudProvider.GoogleDrive ? L.T("Choose your Google Drive \"My Drive\" folder") : L.F("Choose your {0} folder", provider.DisplayName()));
         if (path == null) return;
         Service.Settings.CloudProvider ??= provider;
         Service.Settings.DriveOverride = path;
@@ -329,12 +337,12 @@ internal sealed class SetupWindow : Window
         _syncing = true;
         _syncStarted = true;
         foreach (var page in AllPages) page.IsVisible = page == _progressPage;
-        _stepsHost.Child = Ui.Steps(StepNames, StepNames.Length);
+        _stepsHost.Child = Ui.Steps([.. StepNames.Select(L.T)], StepNames.Length);
         _back.IsVisible = _next.IsVisible = _cancel.IsVisible = false;
         _finish.IsVisible = true;
-        _bannerSubtitle.Text = "Running the first sync";
+        _bannerSubtitle.Text = L.T("Running the first sync");
         var workers = Service.Workers;
-        var rows = workers.Select(w => Ui.Text($"{w.Version.FolderName}: waiting...", 13)).ToList();
+        var rows = workers.Select(w => Ui.Text(L.F("{0}: waiting...", w.Version.FolderName), 13)).ToList();
         foreach (var r in rows) _results.Children.Add(r);
 
         _host.Run(() =>
@@ -344,7 +352,7 @@ internal sealed class SetupWindow : Window
             {
                 var w = workers[i];
                 var row = rows[i];
-                Dispatcher.UIThread.Post(() => row.Text = $"{w.Version.FolderName}: syncing...");
+                Dispatcher.UIThread.Post(() => row.Text = L.F("{0}: syncing...", w.Version.FolderName));
                 bool first = !w.State.Joined;
                 SyncOutcome outcome;
                 try { outcome = Service.SyncNow(w); }
@@ -365,14 +373,10 @@ internal sealed class SetupWindow : Window
     {
         _syncing = false;
         _bar.IsVisible = false;
-        _bannerSubtitle.Text = problems == 0 ? "All set" : "Almost there";
-        _progressHeading.Text = versions == 0 ? "Setup complete. No game version is switched on."
-            : problems == 0 ? "You're all set." : "Setup complete, but something needs a look (shown in red).";
-        _afterword.Text = $"{ProductInfo.Name} keeps running in the menu bar: its icon at the top right of the screen.\n\n" +
-                          "What to do now: just play. When you quit the game, your settings are copied to the cloud within a minute. " +
-                          $"On your other computer, open {ProductInfo.Name} with the game closed and it copies them in. " +
-                          "Click the menu-bar icon any time to see what it did or change cloud folder.\n\n" +
-                          RestartLine;
+        _bannerSubtitle.Text = problems == 0 ? L.T("All set") : L.T("Almost there");
+        _progressHeading.Text = versions == 0 ? L.T("Setup complete. No game version is switched on.")
+            : problems == 0 ? L.T("You're all set.") : L.T("Setup complete, but something needs a look (shown in red).");
+        _afterword.Text = Afterword;
         _finish.IsEnabled = true;
         _finish.Focus();
     }
@@ -404,9 +408,22 @@ internal sealed class SetupWindow : Window
         catch (Exception e) { Service.Log.Warn($"Couldn't change {_startup.Label}: {e.Message}"); }
     }
 
-    private string RestartLine => _startup?.IsEnabled == true
-        ? $"It opens by itself when you log in. macOS may show \"Background Items Added\": that's this. Switch it off in the menu-bar menu ({_startup.Label})."
-        : $"Open {ProductInfo.Name} again after restarting this {Os.Machine}, or switch on starting with your computer in Settings.";
+    /// <summary>Where the app lives once setup closes and what to do next, in each system's own words.</summary>
+    internal string Afterword => Os.IsMac
+        ? L.F("{0} keeps running in the menu bar: its icon at the top right of the screen.", ProductInfo.Name) + "\n\n" +
+          L.F("What to do now: just play. When you quit the game, your settings are copied to the cloud a few seconds later. " +
+              "On your other computer, open {0} with the game closed and it copies them in. " +
+              "Click the menu-bar icon any time to see what it did or change cloud folder.", ProductInfo.Name) + "\n\n" +
+          (_startup?.IsEnabled == true
+              ? L.F("It opens by itself when you log in. macOS may show \"Background Items Added\": that's this. Switch it off in the menu-bar menu ({0}).", L.T(_startup.Label))
+              : L.F("Open {0} again after restarting this Mac, or switch on Open at Login in Settings.", ProductInfo.Name))
+        : L.F("{0} keeps running in the notification area: its icon by the clock at the bottom right of the screen (click the ^ arrow if it's hidden).", ProductInfo.Name) + "\n\n" +
+          L.F("What to do now: just play. When you quit the game, your settings are copied to the cloud a few seconds later. " +
+              "On your other computer, open {0} with the game closed and it copies them in. " +
+              "Click the icon by the clock any time to see what it did or change cloud folder.", ProductInfo.Name) + "\n\n" +
+          (_startup?.IsEnabled == true
+              ? L.T("It starts by itself when you sign in to Windows. You can switch this off in Settings.")
+              : L.F("Open {0} again after restarting this PC, or switch on Start with Windows in Settings.", ProductInfo.Name));
 
     internal bool StartAtLoginChecked { get => _startAtLogin.IsChecked == true; set => _startAtLogin.IsChecked = value; }
 

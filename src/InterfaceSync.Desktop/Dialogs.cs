@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using InterfaceSync.Core;
+using InterfaceSync.Core.Localization;
 using InterfaceSync.Core.Sync;
 
 namespace InterfaceSync.Desktop;
@@ -52,7 +53,7 @@ internal static class Dialogs
         text.Children.Add(Ui.Text(message, 13));
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { icon, text } };
         Grid.SetColumn(text, 1);
-        var ok = Ui.Button("OK", () => w!.Close(), ButtonKind.Primary);
+        var ok = Ui.Button(L.T("OK"), () => w!.Close(), ButtonKind.Primary);
         ok.IsDefault = true;
         var root = new StackPanel { Margin = new Thickness(22, 20, 22, 16), Children =
         {
@@ -68,8 +69,8 @@ internal static class Dialogs
     public static Window About()
     {
         Window? w = null;
-        var (banner, _) = Brand.Banner($"Version {ProductInfo.DisplayVersion}");
-        var ok = Ui.Button("OK", () => w!.Close(), ButtonKind.Primary);
+        var (banner, _) = Brand.Banner(L.F("Version {0}", ProductInfo.DisplayVersion));
+        var ok = Ui.Button(L.T("OK"), () => w!.Close(), ButtonKind.Primary);
         ok.IsDefault = true;
         var root = new StackPanel { Children =
         {
@@ -80,11 +81,11 @@ internal static class Dialogs
                 new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0), Children = { ok } },
             } },
         } };
-        return w = Small($"About {ProductInfo.Name}", root, 560);
+        return w = Small(L.F("About {0}", ProductInfo.Name), root, 560);
     }
 
     /// <summary>
-    /// "Settings changed in two places": this Mac's copy and the cloud copy side by side (which computer, when each
+    /// "Settings changed in two places": this computer's copy and the cloud copy side by side (which computer, when each
     /// last changed, the newer one marked), each with its Keep button. Calls back with null on "Decide later".
     /// </summary>
     public static Window ChooseKeep(string version, ConflictInfo c, Action<KeepChoice?> answer)
@@ -103,9 +104,11 @@ internal static class Dialogs
                 Ui.Text(title, 14, FontWeight.SemiBold),
             } };
             ((Control)stack.Children[0]).HorizontalAlignment = HorizontalAlignment.Left;
-            if (newer) stack.Children.Add(Ui.Pill("Newer", "InterfaceSyncAccent"));
+            if (newer) stack.Children.Add(Ui.Pill(L.T("Newer"), "InterfaceSyncAccent"));
             ((Control)stack.Children[^1]).HorizontalAlignment = HorizontalAlignment.Left;
-            stack.Children.Add(Ui.Text(changed is { } t ? $"Last changed {t.ToLocalTime():ddd d MMM, HH:mm} ({StatusWords.Ago(t, DateTime.UtcNow)})" : "Last changed: unknown", 12.5));
+            stack.Children.Add(Ui.Text(changed is { } t
+                ? L.F("Last changed {0} ({1})", t.ToLocalTime().ToString("ddd d MMM, HH:mm", L.Culture), StatusWords.Ago(t, DateTime.UtcNow))
+                : L.T("Last changed: unknown"), 12.5));
             stack.Children.Add(Ui.Text(effect, 12, brush: "InterfaceSyncMuted", bottom: 6));
             stack.Children.Add(button);
             var card = Ui.CardOf(stack);
@@ -113,32 +116,56 @@ internal static class Dialogs
             return card;
         }
 
-        var mine = Side(Ui.Game, c.LocalMachine != null ? $"This Mac ({c.LocalMachine})" : "This Mac", c.LocalNewestUtc, c.Suggested == KeepChoice.Local,
-            "Keep this Mac's settings", KeepChoice.Local, "Uses the settings on this Mac and uploads them, replacing the cloud copy.");
-        var cloud = Side(Ui.Cloud, c.CloudPushedBy != null ? $"Cloud copy (from {c.CloudPushedBy})" : "Cloud copy", c.CloudNewestUtc, c.Suggested == KeepChoice.Cloud,
-            "Keep the cloud settings", KeepChoice.Cloud, "Downloads the cloud copy, replacing this Mac's settings.");
+        bool mac = Os.IsMac;
+        var here = mac
+            ? (c.LocalMachine != null ? L.F("This Mac ({0})", c.LocalMachine) : L.T("This Mac"))
+            : (c.LocalMachine != null ? L.F("This PC ({0})", c.LocalMachine) : L.T("This PC"));
+        var mine = Side(Ui.Game, here, c.LocalNewestUtc, c.Suggested == KeepChoice.Local,
+            mac ? L.T("Keep this Mac's settings") : L.T("Keep this PC's settings"), KeepChoice.Local,
+            mac ? L.T("Uses the settings on this Mac and uploads them, replacing the cloud copy.")
+                : L.T("Uses the settings on this PC and uploads them, replacing the cloud copy."));
+        var cloud = Side(Ui.Cloud, c.CloudPushedBy != null ? L.F("Cloud copy (from {0})", c.CloudPushedBy) : L.T("Cloud copy"), c.CloudNewestUtc, c.Suggested == KeepChoice.Cloud,
+            L.T("Keep the cloud settings"), KeepChoice.Cloud,
+            mac ? L.T("Downloads the cloud copy, replacing this Mac's settings.") : L.T("Downloads the cloud copy, replacing this PC's settings."));
         mine.Margin = new Thickness(0, 0, 8, 0);
         cloud.Margin = new Thickness(8, 0, 0, 0);
         var sides = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*"), Children = { mine, cloud } };
         Grid.SetColumn(cloud, 1);
 
-        var later = Ui.Button("Decide later", () => Done(null), ButtonKind.Ghost);
+        var later = Ui.Button(L.T("Decide later"), () => Done(null), ButtonKind.Ghost);
         var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(0, 12, 0, 0), Children =
         {
-            Ui.Text("The copy you don't keep is saved as a backup, so you can get it back any time with Restore… on this game version.", 12, brush: "InterfaceSyncMuted"),
+            Ui.Text(L.T("The copy you don't keep is saved as a backup, so you can get it back any time from Backups."), 12, brush: "InterfaceSyncMuted"),
             later,
         } };
         Grid.SetColumn(later, 1);
         var root = new StackPanel { Margin = new Thickness(22, 20, 22, 16), Spacing = 4, Children =
         {
-            Ui.Text($"{version}: settings changed in two places", 19, FontWeight.SemiBold),
-            Ui.Text(c.Reason, 12.5, brush: "InterfaceSyncMuted", bottom: 10),
+            Ui.Text(L.F("{0}: settings changed in two places", version), 19, FontWeight.SemiBold),
+            Ui.Text(ConflictReason(c), 12.5, brush: "InterfaceSyncMuted", bottom: 10),
             sides,
             footer,
         } };
-        w = Small($"{ProductInfo.Name}: choose which settings to keep", root, 760);
+        w = Small(L.F("{0}: choose which settings to keep", ProductInfo.Name), root, 760);
         w.Closed += (_, _) => { if (!answered) answer(null); };
         return w;
+    }
+
+    /// <summary>
+    /// Why the settings clash, in the player's language and for this kind of computer. The engine keeps its reason
+    /// in English (it also goes to the log), so the kind of clash is recognised from it.
+    /// </summary>
+    internal static string ConflictReason(ConflictInfo c)
+    {
+        bool mac = Os.IsMac;
+        if (c.Reason.StartsWith("First sync on this PC", StringComparison.Ordinal))
+            return mac ? L.T("This Mac's settings are newer than the cloud copy, and this is its first sync. If your cloud app on this Mac isn't fully synced yet, the cloud copy shown here may be out of date.")
+                       : L.T("This PC's settings are newer than the cloud copy, and this is its first sync. If your cloud app on this PC isn't fully synced yet, the cloud copy shown here may be out of date.");
+        if (c.Reason.StartsWith("The cloud copy changed", StringComparison.Ordinal))
+            return mac ? L.T("The cloud copy changed, but it isn't clearly newer than this Mac's settings.")
+                       : L.T("The cloud copy changed, but it isn't clearly newer than this PC's settings.");
+        return mac ? L.T("Settings changed on this Mac and on another computer since the last sync.")
+                   : L.T("Settings changed on this PC and on another computer since the last sync.");
     }
 
     internal static string Format(DateTime? utc) => utc?.ToLocalTime().ToString("g") ?? "never";

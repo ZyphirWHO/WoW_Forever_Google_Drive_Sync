@@ -20,14 +20,21 @@ public sealed record FirstSyncPreview(
     /// <summary>True when setup should show the player a choice for this version.</summary>
     public bool NeedsChoice => !AlreadySynced && CloudHasData && LocalNewestUtc != null && StaleProblem == null;
 
-    private static string When(DateTime? utc) => utc?.ToLocalTime().ToString("g") ?? "unknown";
+    private static string When(DateTime? utc) => utc?.ToLocalTime().ToString("g", Localization.L.Culture) ?? Localization.L.T("unknown");
 
     /// <summary>"Use the settings already in Google Drive (from HomePC, last changed 11/18 2:56 PM). This PC's are backed up first."</summary>
-    public string CloudOptionText(string computer = "PC") =>
-        $"Use the settings already in {ProviderName} ({(CloudFrom != null ? $"from {CloudFrom}, " : "")}last changed {When(CloudNewestUtc)}). " +
-        $"This {computer}'s are backed up first.";
+    public string CloudOptionText(string computer = "PC")
+    {
+        bool mac = computer == "Mac";
+        return CloudFrom != null
+            ? mac ? Localization.L.F("Use the settings already in {0} (from {1}, last changed {2}). This Mac's are backed up first.", ProviderName, CloudFrom, When(CloudNewestUtc))
+                  : Localization.L.F("Use the settings already in {0} (from {1}, last changed {2}). This PC's are backed up first.", ProviderName, CloudFrom, When(CloudNewestUtc))
+            : mac ? Localization.L.F("Use the settings already in {0} (last changed {1}). This Mac's are backed up first.", ProviderName, When(CloudNewestUtc))
+                  : Localization.L.F("Use the settings already in {0} (last changed {1}). This PC's are backed up first.", ProviderName, When(CloudNewestUtc));
+    }
 
     /// <summary>"Use this PC's settings (last changed …) and replace the ones in Google Drive, which are backed up first."</summary>
-    public string LocalOptionText(string computer = "PC") =>
-        $"Use this {computer}'s settings (last changed {When(LocalNewestUtc)}) and replace the ones in {ProviderName}, which are backed up first.";
+    public string LocalOptionText(string computer = "PC") => computer == "Mac"
+        ? Localization.L.F("Use this Mac's settings (last changed {0}) and replace the ones in {1}, which are backed up first.", When(LocalNewestUtc), ProviderName)
+        : Localization.L.F("Use this PC's settings (last changed {0}) and replace the ones in {1}, which are backed up first.", When(LocalNewestUtc), ProviderName);
 }
