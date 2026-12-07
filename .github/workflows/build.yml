@@ -187,7 +187,7 @@ jobs:
             echo "Beta of $NAME, made by GitHub Actions from commit ${GITHUB_SHA} (run ${{ github.run_number }})."
             echo "It is not a published release: the app offers it only with Settings → Updates → \"Get beta versions\" on."
             echo ""
-            python3 .github/scripts/beta_notes.py beta-notes.md
+            python3 .github/scripts/beta_notes.py beta-notes.md > /dev/null
             if [ -f beta-notes.md ]; then cat beta-notes.md; echo ""; fi
             echo "| File | SHA-256 |"
             echo "|---|---|"
