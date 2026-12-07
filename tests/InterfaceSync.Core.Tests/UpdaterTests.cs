@@ -197,20 +197,46 @@ public sealed class UpdaterTests : IDisposable
     }
 
     [Fact]
-    public async Task Automatic_checks_run_at_start_then_once_a_day_and_not_when_switched_off()
+    public async Task Automatic_checks_run_at_start_then_every_few_hours_and_not_when_switched_off()
     {
         var (updater, github, service) = Make();
         await updater.CheckIfDueAsync();
         Assert.Single(github.Requests);
         await updater.CheckIfDueAsync();
         Assert.Single(github.Requests);                              // checked minutes ago
-        _clock.Advance(TimeSpan.FromHours(25));
+        _clock.Advance(TimeSpan.FromHours(3));
+        await updater.CheckIfDueAsync();
+        Assert.Single(github.Requests);
+        _clock.Advance(TimeSpan.FromHours(1));                      // 4 hours: an app left running for days still hears of a release
         await updater.CheckIfDueAsync();
         Assert.Equal(2, github.Requests.Count);
+        _clock.Advance(TimeSpan.FromHours(25));
+        await updater.CheckIfDueAsync();
+        Assert.Equal(3, github.Requests.Count);
         service.SavePreference(s => s.CheckForUpdates = false);
         _clock.Advance(TimeSpan.FromHours(25));
         await updater.CheckIfDueAsync();
+        Assert.Equal(3, github.Requests.Count);
+    }
+
+    [Fact]
+    public async Task A_failed_check_is_tried_again_minutes_later_even_after_a_recent_good_one()
+    {
+        var (updater, github, service) = Make();
+        service.SavePreference(s => s.LastUpdateCheckUtc = _clock.UtcNow.AddHours(-1));   // checked fine an hour ago, before a restart
+        github.Routes[Latest] = () => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);   // no network yet at sign-in
+        await updater.CheckIfDueAsync();
+        Assert.Equal(UpdateState.Failed, updater.State);
+        Assert.Single(github.Requests);
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        await updater.CheckIfDueAsync();
+        Assert.Single(github.Requests);                              // not every poll
+        _clock.Advance(Updater.RetryAfterFailure);
+        github.Routes[Latest] = () => new HttpResponseMessage(HttpStatusCode.OK)
+        { Content = new StringContent(ReleaseJson("v3.0.1", "InterfaceSync-Setup-3.0.1.exe", "https://github.com/x/y/releases/download/v3.0.1/InterfaceSync-Setup-3.0.1.exe", new string('a', 64))) };
+        await updater.CheckIfDueAsync();
         Assert.Equal(2, github.Requests.Count);
+        Assert.Equal(UpdateState.Available, updater.State);
     }
 
     [Fact]

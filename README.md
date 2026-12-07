@@ -35,10 +35,10 @@ sponsored by Blizzard Entertainment, Inc.
 - **Help → Report a problem** opens a GitHub issue with the diagnostics filled in (folder paths, computer and user
   names replaced), for you to check before sending. See [docs/FAQ.md](docs/FAQ.md) for help.
 - It never asks for administrator rights and runs no scripts.
-- Updates: once a day (and when it starts) it asks GitHub whether a newer release of this project is out. That
+- Updates: when it starts, and every few hours while it runs, it asks GitHub whether a newer release of this project is out. That
   request is anonymous. On Windows, **Update now** downloads the new installer, checks its SHA-256 against the one
   GitHub publishes for the release, then quits and lets the installer update it in place and reopen it. On a Mac,
-  it downloads the new disk image in your browser. Switch the daily check off in Settings.
+  it downloads the new disk image in your browser. Switch the automatic check off in Settings.
 
 ## Repository layout
 

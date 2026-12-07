@@ -27,20 +27,25 @@ public sealed record ReleaseInfo(string Version, string Tag, Uri Page, string No
 public enum UpdateState { NotChecked, Checking, UpToDate, Available, Downloading, Failed }
 
 /// <summary>
-/// Looks for a newer release on the project's GitHub Releases page (at most once a day unless asked) and downloads
+/// Looks for a newer release on the project's GitHub Releases page (when the app starts, then every few hours, unless asked) and downloads
 /// it. Only https downloads from GitHub are accepted, and a file is used only if its SHA-256 matches the hash
 /// GitHub publishes for the release asset (or, failing that, the one in the release notes). It sends nothing about
 /// the player: an anonymous request with a generic user agent.
 /// </summary>
 public sealed class Updater
 {
-    public static readonly TimeSpan CheckEvery = TimeSpan.FromHours(24);
+    /// <summary>How often a running app looks again: it can stay open for days when it starts with the computer.</summary>
+    public static readonly TimeSpan CheckEvery = TimeSpan.FromHours(4);
+
+    /// <summary>After a check failed (no network yet at sign-in, GitHub down), how soon to try again.</summary>
+    public static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(15);
 
     private readonly SyncService _service;
     private readonly HttpClient _http;
     private readonly IClock _clock;
     private readonly string _current;
     private int _busy;
+    private DateTime _lastAttemptUtc;
 
     public Updater(SyncService service, HttpClient http, IClock clock, string? currentVersion = null)
     {
@@ -85,16 +90,26 @@ public sealed class Updater
         UpdateState.UpToDate when LatestPublished == null => $"No release has been published on GitHub yet (you have {_current}).",
         UpdateState.UpToDate => $"You have the latest version ({_current}).",
         UpdateState.Failed => $"Couldn't check for updates: {Problem}",
-        _ => _service.Settings.CheckForUpdates ? $"Version {_current}. Checks once a day." : $"Version {_current}. Automatic checks are off.",
+        _ => _service.Settings.CheckForUpdates ? $"Version {_current}. Checks every few hours." : $"Version {_current}. Automatic checks are off.",
     };
 
-    /// <summary>With automatic checks on: once when the app starts, then once a day.</summary>
+    /// <summary>
+    /// With automatic checks on: when the app starts, then every few hours. A failed check (often no network yet
+    /// right after sign-in) is tried again a few minutes later, not hours later.
+    /// </summary>
     public Task CheckIfDueAsync()
     {
         var s = _service.Settings;
         if (!s.CheckForUpdates) return Task.CompletedTask;
-        if (State != UpdateState.NotChecked && s.LastUpdateCheckUtc is { } last && _clock.UtcNow - last < CheckEvery) return Task.CompletedTask;
-        return CheckAsync();
+        var now = _clock.UtcNow;
+        bool due = State switch
+        {
+            UpdateState.NotChecked => true,
+            UpdateState.Checking or UpdateState.Downloading => false,
+            UpdateState.Failed => now - _lastAttemptUtc >= RetryAfterFailure,
+            _ => s.LastUpdateCheckUtc is not { } last || now - last >= CheckEvery,
+        };
+        return due ? CheckAsync() : Task.CompletedTask;
     }
 
     public async Task CheckAsync(CancellationToken cancel = default)
@@ -102,6 +117,7 @@ public sealed class Updater
         if (Interlocked.Exchange(ref _busy, 1) == 1) return;
         try
         {
+            _lastAttemptUtc = _clock.UtcNow;
             Set(UpdateState.Checking);
             ReleaseInfo? latest;
             if (GetsBetas)

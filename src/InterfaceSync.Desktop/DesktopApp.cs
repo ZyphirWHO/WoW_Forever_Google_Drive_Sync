@@ -25,7 +25,8 @@ internal sealed class DesktopApp : Application, IAppHost
     private TrayIcon? _tray;
     private TrayPanel? _panel;
     private MainWindow? _main;
-    private NativeMenuItem? _pauseItem, _darkItem, _statusItem;
+    private NativeMenuItem? _pauseItem, _darkItem, _statusItem, _updateItem;
+    private NativeMenu? _menu;
     private ShutdownGuard? _shutdownGuard;
     private IStartAtLogin? _startup;
     private static readonly HttpClient Http = new();
@@ -134,6 +135,8 @@ internal sealed class DesktopApp : Application, IAppHost
         // The state in words, and whether it's safe to shut down (not clickable).
         _statusItem = new NativeMenuItem(L.T("Starting…")) { IsEnabled = false };
         menu.Items.Add(_statusItem);
+        // "Update to 3.1.1…", added just below the state while an update is waiting (see ShowUpdateInMenu).
+        _updateItem = Item("", InstallUpdate);
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item(L.F("Open {0}", ProductInfo.Name), () => ShowMain()));
         menu.Items.Add(Item(L.T("Sync now"), () => Run(Service.SyncNow)));
@@ -146,6 +149,7 @@ internal sealed class DesktopApp : Application, IAppHost
         menu.Items.Add(Item(L.T("About"), () => Dialogs.About().Show()));
         menu.Items.Add(new NativeMenuItemSeparator());
         menu.Items.Add(Item(L.T("Exit"), Quit));
+        _menu = menu;
         return menu;
     }
 
@@ -383,14 +387,34 @@ internal sealed class DesktopApp : Application, IAppHost
     {
         _main?.Refresh();
         if (_panel?.IsVisible == true) _panel.Refresh();
+        ShowUpdateInMenu();
         if (Updater?.State == UpdateState.Available && Updater.Available is { } r && _announcedUpdate != r.Version
             && Service.Settings.Notifications != NotificationLevel.Off)
         {
             _announcedUpdate = r.Version;
-            _notifier.Show(r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version),
+            bool shown = _notifier.Show(r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version),
                 L.T("Your settings are kept when you update."), NoticeAction.Open,
                 (Os.IsWindows ? L.T("Update now") : L.T("Download update"), NoticeAction.UpdateNow));
+            if (Os.IsWindows) _log?.Info(shown ? $"Told the player {r.Version} is available (notification)." : "Windows didn't show the update notification.");
         }
+    }
+
+    /// <summary>
+    /// While an update waits, the tray menu says so right under the state, so it's seen even when the pop-up was
+    /// missed (Windows holds pop-ups back during games and Do Not Disturb).
+    /// </summary>
+    private void ShowUpdateInMenu()
+    {
+        if (_menu == null || _updateItem == null) return;
+        bool waiting = Updater is { State: UpdateState.Available or UpdateState.Downloading, Available: not null };
+        if (waiting)
+        {
+            var r = Updater!.Available!;
+            _updateItem.Header = r.IsPrerelease ? L.F("Update to beta {0}…", r.Version) : L.F("Update to {0}…", r.Version);
+            _updateItem.IsEnabled = Updater.State == UpdateState.Available;
+            if (!_menu.Items.Contains(_updateItem)) _menu.Items.Insert(_menu.Items.IndexOf(_statusItem!) + 1, _updateItem);
+        }
+        else if (_menu.Items.Contains(_updateItem)) _menu.Items.Remove(_updateItem);
     }
 
     /// <summary>

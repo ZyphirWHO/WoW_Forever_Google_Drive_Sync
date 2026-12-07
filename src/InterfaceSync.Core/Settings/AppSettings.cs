@@ -68,7 +68,7 @@ public sealed class AppSettings
     /// <summary>Dark unless the player switched to light (the sun/moon button).</summary>
     public AppTheme Theme { get; set; } = AppTheme.Dark;
 
-    /// <summary>Look for a newer release on GitHub once a day.</summary>
+    /// <summary>Look for a newer release on GitHub when the app starts and every few hours.</summary>
     public bool CheckForUpdates { get; set; } = true;
 
     /// <summary>

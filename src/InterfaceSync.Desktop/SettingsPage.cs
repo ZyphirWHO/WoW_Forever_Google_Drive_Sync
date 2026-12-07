@@ -282,7 +282,7 @@ internal sealed class SettingsPage : Page
                 if (on) _ = updater.CheckAsync();
             };
             yield return Row(Ui.Sync, L.T("Check for updates automatically"),
-                Os.IsWindows ? L.T("Checks GitHub once a day; updating takes a few seconds and keeps all your settings.") : L.T("Checks GitHub once a day. Your settings are kept when you update."),
+                Os.IsWindows ? L.T("Checks GitHub every few hours; updating takes a few seconds and keeps all your settings.") : L.T("Checks GitHub every few hours. Your settings are kept when you update."),
                 auto);
             var beta = Switch(L.T("Get beta versions"), updater.GetsBetas);
             beta.IsCheckedChanged += (_, _) =>
@@ -347,7 +347,7 @@ internal sealed class SettingsPage : Page
                 break;
             default:
                 (icon, tone, title, detail) = (Ui.Download, "InterfaceSyncMuted", L.F("Version {0}", current),
-                    service.Settings.CheckForUpdates ? L.T("Checks GitHub once a day.") : L.T("Automatic checks are off."));
+                    service.Settings.CheckForUpdates ? L.T("Checks GitHub every few hours.") : L.T("Automatic checks are off."));
                 buttons.Add(Ui.Button(L.T("Check now"), Host.CheckForUpdates));
                 break;
         }
