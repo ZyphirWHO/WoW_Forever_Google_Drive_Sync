@@ -85,7 +85,7 @@ internal static class Actions
     {
         notes ??= ReleaseNotes.Current;
         if (notes == null) { OpenLink(from, Feedback.ReleasesPage); return; }
-        new TextWindow(L.F("What's new in {0} {1}", ProductInfo.Name, ReleaseNotes.BaseVersion(ProductInfo.DisplayVersion)), ReleaseNotes.ToPlainText(notes), false,
+        new TextWindow(L.F("What's new in {0} {1}", ProductInfo.Name, Core.Updates.Updater.IsBetaVersion(ProductInfo.DisplayVersion) ? ProductInfo.DisplayVersion : ReleaseNotes.BaseVersion(ProductInfo.DisplayVersion)), ReleaseNotes.ToPlainText(notes), false,
             (L.T("All releases"), () => OpenLink(from, Feedback.ReleasesPage))).Show();
     }
 

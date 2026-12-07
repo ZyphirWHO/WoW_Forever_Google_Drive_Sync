@@ -18,6 +18,23 @@ public sealed class HelpTests
     }
 
     [Fact]
+    public void Whats_new_is_only_what_changed()
+    {
+        // A release: its changes, without the download page's "New to…" and "Installing" sections.
+        var release = ReleaseNotes.WhatsNew("3.1.0", betaNotes: null)!;
+        Assert.StartsWith("## What's new in 3.1", release);
+        Assert.DoesNotContain("New to Interface Sync?", release);
+        Assert.DoesNotContain("Installing", release);
+        Assert.Equal("## A\n\n- one\n", ReleaseNotes.ChangesOnly("## A\n\n- one\n\n### Installing\n\nRun it.\n"));
+
+        // A beta: only what changed since the previous beta, when CI wrote it; otherwise the release's changes.
+        const string beta = "## What's new in this beta\n\nChanges since beta 75:\n\n### Fewer reminders\n";
+        Assert.Equal(beta, ReleaseNotes.WhatsNew("3.1.0-beta.76", beta));
+        Assert.Equal(release, ReleaseNotes.WhatsNew("3.1.0-beta.76", null));
+        Assert.Equal(release, ReleaseNotes.WhatsNew("3.1.0", beta));          // a published release never shows beta notes
+    }
+
+    [Fact]
     public void Markdown_becomes_readable_text()
     {
         var text = ReleaseNotes.ToPlainText("## What's new\n\n- **Bold.** A line\n  that wraps, with `code`.\n- [Link](https://x)\n");

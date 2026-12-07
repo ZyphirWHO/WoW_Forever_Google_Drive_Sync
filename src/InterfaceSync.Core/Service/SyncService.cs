@@ -957,7 +957,7 @@ public sealed class SyncService
     /// </summary>
     public string? TakeWhatsNew()
     {
-        var current = ReleaseNotes.BaseVersion(ProductInfo.DisplayVersion);
+        var current = ProductInfo.DisplayVersion;   // each beta has its own notes, so a new beta counts too
         string? seen;
         lock (_gate)
         {
@@ -966,7 +966,7 @@ public sealed class SyncService
             Settings.LastSeenVersion = current;
             TrySaveSettings();
         }
-        return seen == null && !Settings.SetupComplete ? null : ReleaseNotes.For(current);
+        return seen == null && !Settings.SetupComplete ? null : ReleaseNotes.Current;
     }
 
     /// <summary>Paths, versions and the last 200 log lines, for "Copy diagnostics".</summary>

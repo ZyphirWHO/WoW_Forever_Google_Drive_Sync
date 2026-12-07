@@ -485,3 +485,6 @@ $RECYCLE.BIN/
 
 # Icon previews made by assets/icon/generate.py (for review only)
 assets/icon/preview/
+
+# Written by CI for each beta (.github/scripts/beta_notes.py); never committed
+docs/release-notes/beta.md

@@ -14,9 +14,15 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0      # history and tags, for the beta's "What's new"
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+
+      # A beta's "What's new" in the app: only what changed since the previous beta (from the commit messages).
+      - name: Beta notes
+        run: python .github/scripts/beta_notes.py
 
       - name: Build and test
         run: dotnet test --configuration Release
@@ -109,9 +115,13 @@ jobs:
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
+      - name: Beta notes
+        run: python3 .github/scripts/beta_notes.py
       - name: Core tests on macOS
         run: dotnet test tests/InterfaceSync.Core.Tests --configuration Release
       - name: App tests (headless)
@@ -144,6 +154,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           name: InterfaceSync-dev-${{ github.sha }}
@@ -175,6 +187,8 @@ jobs:
             echo "Beta of $NAME, made by GitHub Actions from commit ${GITHUB_SHA} (run ${{ github.run_number }})."
             echo "It is not a published release: the app offers it only with Settings → Updates → \"Get beta versions\" on."
             echo ""
+            python3 .github/scripts/beta_notes.py beta-notes.md
+            if [ -f beta-notes.md ]; then cat beta-notes.md; echo ""; fi
             echo "| File | SHA-256 |"
             echo "|---|---|"
             for f in out/*; do echo "| $(basename "$f") | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"; done

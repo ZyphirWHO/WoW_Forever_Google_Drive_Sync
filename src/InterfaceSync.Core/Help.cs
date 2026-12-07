@@ -10,17 +10,33 @@ public static class ReleaseNotes
     public static string BaseVersion(string version) => version.Split('-', '+')[0];
 
     /// <summary>The notes for a version as written (Markdown), or null when none were embedded.</summary>
-    public static string? For(string version)
+    public static string? For(string version) => Resource($"release-notes/{BaseVersion(version)}.md");
+
+    private static string? Resource(string name)
     {
-        var name = $"release-notes/{BaseVersion(version)}.md";
         using var stream = typeof(ReleaseNotes).Assembly.GetManifestResourceStream(name);
         if (stream == null) return null;
         using var reader = new StreamReader(stream, Encoding.UTF8);
         return reader.ReadToEnd();
     }
 
-    /// <summary>The running version's notes.</summary>
-    public static string? Current => For(ProductInfo.DisplayVersion);
+    /// <summary>
+    /// Only what changed: a release's notes up to their first "###" section ("New to Interface Sync?", "Installing"
+    /// are for the download page).
+    /// </summary>
+    public static string ChangesOnly(string markdown)
+    {
+        var lines = markdown.Replace("\r", "").Split('\n');
+        int end = Array.FindIndex(lines, l => l.StartsWith("### ", StringComparison.Ordinal));
+        return string.Join("\n", end < 0 ? lines : lines[..end]).TrimEnd() + "\n";
+    }
+
+    /// <summary>"What's new" for the running version: a beta's changes since the previous beta (written by CI), else the release's changes.</summary>
+    public static string? Current => WhatsNew(ProductInfo.DisplayVersion, Resource("release-notes/beta.md"));
+
+    public static string? WhatsNew(string version, string? betaNotes) =>
+        Updates.Updater.IsBetaVersion(version) && !string.IsNullOrWhiteSpace(betaNotes) ? betaNotes
+            : For(version) is { } notes ? ChangesOnly(notes) : null;
 
     /// <summary>Markdown as plain text for a window: headings on their own line, bullets as "•", no ** or `.</summary>
     public static string ToPlainText(string markdown)

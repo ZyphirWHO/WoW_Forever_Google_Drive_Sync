@@ -392,7 +392,7 @@ public sealed class SyncServiceTests : IDisposable
         var upgraded = Service();                                // set up by an earlier version, never saw these notes
         Assert.NotNull(upgraded.TakeWhatsNew());
         Assert.Null(upgraded.TakeWhatsNew());                    // only once
-        Assert.Equal(ReleaseNotes.BaseVersion(ProductInfo.DisplayVersion), upgraded.Settings.LastSeenVersion);
+        Assert.Equal(ProductInfo.DisplayVersion, upgraded.Settings.LastSeenVersion);   // the full version: each beta has its own notes
     }
 
     [Fact]
