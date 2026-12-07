@@ -5,7 +5,7 @@ using CommunityToolkit.WinUI.Notifications;
 namespace InterfaceSync.Desktop;
 
 /// <summary>What a notification's button does when clicked.</summary>
-internal enum NoticeAction { Open, ChooseWhichToKeep, UpdateNow, ShowActivity }
+internal enum NoticeAction { Open, ChooseWhichToKeep, UpdateNow, ShowActivity, SkipUpdate }
 
 /// <summary>
 /// Pop-up notifications. Windows: native notifications (they stay in the notification centre) with buttons, e.g.
@@ -35,7 +35,8 @@ internal sealed class Notifier
     }
 
     /// <summary>Shows a notification. Returns false where it can't (macOS, or Windows refused).</summary>
-    public bool Show(string title, string message, NoticeAction click = NoticeAction.Open, (string Label, NoticeAction Action)? button = null)
+    public bool Show(string title, string message, NoticeAction click = NoticeAction.Open, (string Label, NoticeAction Action)? button = null,
+        (string Label, NoticeAction Action)? button2 = null)
     {
 #if WINDOWS
         try
@@ -44,14 +45,14 @@ internal sealed class Notifier
                 .AddArgument("action", click.ToString())
                 .AddText(title)
                 .AddText(message);
-            if (button is { } b)
+            foreach (var b in new[] { button, button2 }.OfType<(string Label, NoticeAction Action)>())
                 toast.AddButton(new ToastButton().SetContent(b.Label).AddArgument("action", b.Action.ToString()));
             toast.Show();
             return true;
         }
         catch (Exception) { return false; }
 #else
-        _ = (title, message, click, button);
+        _ = (title, message, click, button, button2);
         return false;
 #endif
     }

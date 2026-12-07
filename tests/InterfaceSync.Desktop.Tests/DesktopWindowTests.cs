@@ -415,6 +415,52 @@ public sealed class DesktopWindowTests : IDisposable
     }
 
     [AvaloniaFact]
+    public void Skip_this_version_hides_the_update_everywhere_but_Settings_which_can_undo_it()
+    {
+        var (service, _) = MakeService(setupComplete: true);
+        service.Poll();
+        var updater = NewerUpdater(service);
+        var window = new MainWindow(new Host(service, updater));
+        window.Show();
+        window.Refresh();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Contains(window.BarTitles, t => t.Contains("9.9.9"));
+        AllButtons(window).Single(b => ButtonText(b) == "Skip this version")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        window.Refresh();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Equal("9.9.9", service.Settings.SkippedVersion);
+        Assert.DoesNotContain(window.BarTitles, t => t.Contains("9.9.9"));
+
+        window.Navigate("Settings", "Updates");
+        Dispatcher.UIThread.RunJobs();
+        var settings = (SettingsPage)window.PageFor("Settings");
+        Assert.Equal("Interface Sync 9.9.9 is available", settings.UpdateCardTitle);   // still installable from here
+        Assert.Contains(AllTexts(settings), t => t.Contains("You chose to skip this version"));
+        AllButtons(settings).Single(b => ButtonText(b) == "Don't skip")
+            .RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+        Assert.Null(service.Settings.SkippedVersion);
+        Assert.Equal(OperatingSystem.IsWindows(), AllTexts(settings).Contains("Install updates automatically"));
+        window.AllowClose();
+    }
+
+    [AvaloniaFact]
+    public void The_Mac_update_window_downloads_skips_or_waits()
+    {
+        int downloads = 0, skips = 0;
+        Avalonia.Controls.Window Make() => Dialogs.UpdateAvailable("Interface Sync 9.9.9 is available", "You have 3.0.0.", () => downloads++, () => skips++, () => { });
+        void Press(Avalonia.Controls.Window w, string label) =>
+            AllButtons(w).Single(b => ButtonText(b) == label).RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Avalonia.Controls.Button.ClickEvent));
+
+        var w = Make(); w.Show(); Press(w, "Download update");
+        Assert.Equal((1, 0, false), (downloads, skips, w.IsVisible));
+        w = Make(); w.Show(); Press(w, "Skip this version");
+        Assert.Equal((1, 1, false), (downloads, skips, w.IsVisible));
+        w = Make(); w.Show(); Press(w, "Later");
+        Assert.Equal((1, 1, false), (downloads, skips, w.IsVisible));
+    }
+
+    [AvaloniaFact]
     public void Settings_tabs_show_one_section_at_a_time_from_its_top()
     {
         var (service, _) = MakeService(setupComplete: true);

@@ -40,6 +40,12 @@ public sealed class Updater
     /// <summary>After a check failed (no network yet at sign-in, GitHub down), how soon to try again.</summary>
     public static readonly TimeSpan RetryAfterFailure = TimeSpan.FromMinutes(15);
 
+    /// <summary>Betas come often: a pop-up about a new one at most this often.</summary>
+    public static readonly TimeSpan BetaReminderGap = TimeSpan.FromHours(24);
+
+    /// <summary>A version already announced and not installed is mentioned again after this long.</summary>
+    public static readonly TimeSpan RemindAgainAfter = TimeSpan.FromDays(3);
+
     private readonly SyncService _service;
     private readonly HttpClient _http;
     private readonly IClock _clock;
@@ -77,6 +83,44 @@ public sealed class Updater
 
     /// <summary>Raised (on a background thread) whenever State changes.</summary>
     public event Action? Changed;
+
+    /// <summary>The player chose "Skip this version" for the update on offer.</summary>
+    public bool IsSkipped => Available is { } r && string.Equals(r.Version, _service.Settings.SkippedVersion, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>An update is waiting and wasn't skipped: the tray menu, panel and window mention it.</summary>
+    public bool Offers => State is UpdateState.Available or UpdateState.Downloading && Available != null && !IsSkipped;
+
+    /// <summary>
+    /// Whether to announce the update with a pop-up now: a new release at once; a new beta at most once a day (betas
+    /// come often); the same version again after a few days; never a skipped one.
+    /// </summary>
+    public bool ShouldRemind()
+    {
+        if (State != UpdateState.Available || Available is not { } r || IsSkipped) return false;
+        var s = _service.Settings;
+        var since = s.LastUpdateReminderUtc is { } t ? _clock.UtcNow - t : TimeSpan.MaxValue;
+        if (!string.Equals(s.RemindedVersion, r.Version, StringComparison.OrdinalIgnoreCase))
+            return !r.IsPrerelease || since >= BetaReminderGap;
+        return since >= RemindAgainAfter;
+    }
+
+    /// <summary>Records that the update on offer was just announced.</summary>
+    public void Reminded()
+    {
+        var version = Available?.Version;
+        var now = _clock.UtcNow;
+        _service.SavePreference(s => { s.RemindedVersion = version; s.LastUpdateReminderUtc = now; });
+    }
+
+    /// <summary>"Skip this version" (or, with false, offer it again).</summary>
+    public void Skip(bool skip = true)
+    {
+        var version = skip ? Available?.Version : null;
+        if (skip && version == null) return;
+        _service.SavePreference(s => s.SkippedVersion = version);
+        _service.Log.Info(skip ? $"Skipping update {version}." : "Offering the skipped update again.");
+        Set(State);
+    }
 
     /// <summary>Plain words for the status window.</summary>
     public string Describe() => State switch

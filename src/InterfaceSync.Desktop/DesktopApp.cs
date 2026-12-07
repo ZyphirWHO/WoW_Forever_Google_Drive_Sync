@@ -30,7 +30,7 @@ internal sealed class DesktopApp : Application, IAppHost
     private ShutdownGuard? _shutdownGuard;
     private IStartAtLogin? _startup;
     private static readonly HttpClient Http = new();
-    private string? _announcedUpdate;
+    private readonly HashSet<string> _autoInstallTried = [];
     private Timer? _timer;
     private FileLog? _log;
     private int _busy;
@@ -212,8 +212,17 @@ internal sealed class DesktopApp : Application, IAppHost
             return;
         }
 
-        if (!StartInTray || JustUpdated) ShowMain();
-        if (JustUpdated)
+        bool quietUpdate = JustUpdated && Service.Settings.UpdatedQuietly;
+        if (Service.Settings.UpdatedQuietly) Service.SavePreference(s => s.UpdatedQuietly = false);
+        if (quietUpdate)
+        {
+            // Updated by itself: carry on in the tray as before, and say so.
+            _log?.Info($"Updated automatically to {ProductInfo.DisplayVersion}.");
+            if (Service.Settings.Notifications != NotificationLevel.Off)
+                _notifier.Show(L.F("{0} updated itself", ProductInfo.Name), L.F("You now have version {0}. Click to see what's new.", ProductInfo.DisplayVersion));
+        }
+        else if (!StartInTray || JustUpdated) ShowMain();
+        if (JustUpdated && !quietUpdate)
         {
             _main?.ShowUpdated();
             if (Service.Settings.Notifications != NotificationLevel.Off)
@@ -236,7 +245,7 @@ internal sealed class DesktopApp : Application, IAppHost
     private void Poll()
     {
         if (Interlocked.Exchange(ref _busy, 1) == 1) { Next(SyncService.FastPollInterval); return; }
-        try { Service.Poll(); _ = Updater?.CheckIfDueAsync(); }
+        try { Service.Poll(); _ = Updater?.CheckIfDueAsync(); Dispatcher.UIThread.Post(AutoInstallIfQuiet); }
         catch (Exception e) { _log?.Error($"Unexpected error while syncing: {e}"); }
         finally { Interlocked.Exchange(ref _busy, 0); }
         Next(Service.NextPollIn);
@@ -371,6 +380,7 @@ internal sealed class DesktopApp : Application, IAppHost
                 if (Service.Workers.FirstOrDefault(w => w.State.Conflict != null) is { } w) Actions.Resolve(_main, this, w);
                 break;
             case NoticeAction.UpdateNow: InstallUpdate(); break;
+            case NoticeAction.SkipUpdate: Updater?.Skip(); break;
             case NoticeAction.ShowActivity: ShowMain("Activity"); break;
             default: ShowMain(); break;
         }
@@ -388,15 +398,46 @@ internal sealed class DesktopApp : Application, IAppHost
         _main?.Refresh();
         if (_panel?.IsVisible == true) _panel.Refresh();
         ShowUpdateInMenu();
-        if (Updater?.State == UpdateState.Available && Updater.Available is { } r && _announcedUpdate != r.Version
-            && Service.Settings.Notifications != NotificationLevel.Off)
+        if (Updater is not { } u || !u.ShouldRemind() || u.Available is not { } r) return;
+        if (Service.Settings.Notifications == NotificationLevel.Off || !Service.Settings.SetupComplete) return;
+        if (AutoInstalls) return;   // it installs itself once the game is closed, and says so afterwards
+        u.Reminded();
+        var title = r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version);
+        if (Os.IsWindows)
         {
-            _announcedUpdate = r.Version;
-            bool shown = _notifier.Show(r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version),
-                L.T("Your settings are kept when you update."), NoticeAction.Open,
-                (Os.IsWindows ? L.T("Update now") : L.T("Download update"), NoticeAction.UpdateNow));
-            if (Os.IsWindows) _log?.Info(shown ? $"Told the player {r.Version} is available (notification)." : "Windows didn't show the update notification.");
+            bool shown = _notifier.Show(title, L.T("Your settings are kept when you update."), NoticeAction.Open,
+                (L.T("Update now"), NoticeAction.UpdateNow), (L.T("Skip this version"), NoticeAction.SkipUpdate));
+            _log?.Info(shown ? $"Told the player {r.Version} is available (notification)." : "Windows didn't show the update notification.");
         }
+        else
+        {
+            // A Mac can't show notifications from an unsigned app: a small window instead, at most as often as a pop-up would be.
+            var w = Dialogs.UpdateAvailable(title, L.F("You have {0}. Your settings are kept when you update.", u.CurrentVersion),
+                download: InstallUpdate, skip: () => u.Skip(), whatsNew: () => Actions.OpenLink(null, r.Page));
+            w.Show();
+            w.Activate();
+            _log?.Info($"Told the player {r.Version} is available (window).");
+        }
+    }
+
+    /// <summary>Windows, with "Install updates automatically" on: an update waits and nothing stands in its way.</summary>
+    private bool AutoInstalls => Os.IsWindows && Service.Settings.AutoInstallUpdates && Updater is { Offers: true, Available.WindowsInstaller: not null };
+
+    /// <summary>
+    /// Installs a waiting update by itself, only when nothing would be interrupted: the game is closed, nothing is
+    /// waiting to upload or syncing, and no window of this app is open. Tried once per version per run.
+    /// </summary>
+    private void AutoInstallIfQuiet()
+    {
+        if (!AutoInstalls || Updater!.State != UpdateState.Available || !Service.Settings.SetupComplete) return;
+        var version = Updater.Available!.Version;
+        if (_autoInstallTried.Contains(version)) return;
+        if (Service.UploadDue || Service.State == OverallState.Syncing || Service.Watcher.Snapshot().Count > 0) return;
+        if (_main?.IsVisible == true || _panel?.IsVisible == true) return;
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime { Windows.Count: > 0 } d && d.Windows.Any(w => w.IsVisible)) return;
+        _autoInstallTried.Add(version);
+        _log?.Info($"Installing update {version} automatically (the game is closed and nothing is syncing).");
+        InstallUpdate(quietly: true);
     }
 
     /// <summary>
@@ -406,7 +447,7 @@ internal sealed class DesktopApp : Application, IAppHost
     private void ShowUpdateInMenu()
     {
         if (_menu == null || _updateItem == null) return;
-        bool waiting = Updater is { State: UpdateState.Available or UpdateState.Downloading, Available: not null };
+        bool waiting = Updater is { Offers: true };
         if (waiting)
         {
             var r = Updater!.Available!;
@@ -421,12 +462,18 @@ internal sealed class DesktopApp : Application, IAppHost
     /// Windows: downloads the installer (SHA-256 checked), then quits and lets it update this copy; the installer
     /// opens Interface Sync again. A Mac: opens this Mac's disk image in the browser (an unsigned app can't replace itself).
     /// </summary>
-    public void InstallUpdate()
+    public void InstallUpdate() => InstallUpdate(quietly: false);
+
+    /// <param name="quietly">An automatic update: no window, and a problem only goes to the log.</param>
+    private void InstallUpdate(bool quietly)
     {
         if (Updater?.Available is not { } release) return;
-        // Wherever it was clicked (panel, notification, a page), show the update's progress in Settings → Updates.
-        ShowMain();
-        _main?.Navigate("Settings", "Updates");
+        if (!quietly)
+        {
+            // Wherever it was clicked (panel, notification, a page), show the update's progress in Settings → Updates.
+            ShowMain();
+            _main?.Navigate("Settings", "Updates");
+        }
         if (!Os.IsWindows)
         {
             var dmg = release.MacImage(System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64);
@@ -445,7 +492,16 @@ internal sealed class DesktopApp : Application, IAppHost
                     throw new InvalidDataException($"The downloaded installer says it is \"{info.ProductName?.Trim('\0', ' ')}\", not {ProductInfo.Name}.");
                 Dispatcher.UIThread.Post(() =>
                 {
+                    // Checked again on the UI thread: the game may have started during the download.
+                    if (quietly && (Service.UploadDue || Service.Watcher.Snapshot().Count > 0))
+                    {
+                        _log?.Info("The game started during the automatic update's download: installing it later.");
+                        _autoInstallTried.Remove(release.Version);
+                        return;
+                    }
                     _log?.Info($"Installing {asset.Name}; {ProductInfo.Name} will reopen when it's done.");
+                    if (quietly) Service.SavePreference(s => s.UpdatedQuietly = true);
+                    Program.InstallQuietly = quietly;
                     Program.PendingInstaller = path;
                     Quit();
                 });
@@ -453,6 +509,7 @@ internal sealed class DesktopApp : Application, IAppHost
             catch (Exception e) when (e is HttpRequestException or InvalidDataException or IOException or TaskCanceledException or UnauthorizedAccessException)
             {
                 _log?.Warn($"Update failed: {e.Message}");
+                if (quietly) return;   // offered again in the tray menu and the window; nothing was changed
                 Dispatcher.UIThread.Post(() => Dialogs.Message($"{e.Message}\n\n{L.T("Nothing was changed. You can download it from the project's Releases page instead.")}",
                     L.T("The update couldn't be installed"), warning: true).Show());
             }

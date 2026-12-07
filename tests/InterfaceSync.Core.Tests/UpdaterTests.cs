@@ -239,6 +239,85 @@ public sealed class UpdaterTests : IDisposable
         Assert.Equal(UpdateState.Available, updater.State);
     }
 
+    private static string Rel(string v, bool pre) => ReleaseJson($"v{v}", $"InterfaceSync-Setup-{v}.exe", $"https://github.com/o/r/releases/download/v{v}/InterfaceSync-Setup-{v}.exe", new string('a', 64), pre);
+
+    private static void Publish(FakeGitHub github, params (string version, bool beta)[] releases) =>
+        github.Routes[Releases] = () => new HttpResponseMessage(HttpStatusCode.OK)
+        { Content = new StringContent("[" + string.Join(",", releases.Select(r => Rel(r.version, r.beta))) + "]") };
+
+    [Fact]
+    public async Task A_new_release_is_announced_once_then_again_only_after_a_few_days()
+    {
+        var (updater, github, service) = Make("3.1.0");
+        service.SavePreference(s => s.BetaUpdates = true);
+        Publish(github, ("3.1.1", false));
+        await updater.CheckAsync();
+        Assert.True(updater.ShouldRemind());
+        updater.Reminded();
+        Assert.False(updater.ShouldRemind());                        // not on every check or restart
+        _clock.Advance(TimeSpan.FromDays(1));
+        await updater.CheckAsync();
+        Assert.False(updater.ShouldRemind());
+        _clock.Advance(Updater.RemindAgainAfter);
+        Assert.True(updater.ShouldRemind());                         // still not installed: a gentle second reminder
+        updater.Reminded();
+        Publish(github, ("3.1.2", false));
+        _clock.Advance(TimeSpan.FromMinutes(10));
+        await updater.CheckAsync();
+        Assert.True(updater.ShouldRemind());                         // a newer release: at once
+    }
+
+    [Fact]
+    public async Task Betas_are_announced_at_most_once_a_day()
+    {
+        var (updater, github, _) = Make("3.1.0-beta.70");
+        Publish(github, ("3.1.0-beta.71", true));
+        await updater.CheckAsync();
+        Assert.True(updater.ShouldRemind());
+        updater.Reminded();
+        Publish(github, ("3.1.0-beta.72", true));
+        _clock.Advance(TimeSpan.FromHours(5));
+        await updater.CheckAsync();
+        Assert.Equal("3.1.0-beta.72", updater.Available!.Version);
+        Assert.True(updater.Offers);                                 // still shown in the tray menu and window
+        Assert.False(updater.ShouldRemind());                        // but no second pop-up the same day
+        _clock.Advance(TimeSpan.FromHours(20));
+        Assert.True(updater.ShouldRemind());
+    }
+
+    [Fact]
+    public async Task A_skipped_version_is_not_offered_but_a_newer_one_is()
+    {
+        var (updater, github, service) = Make("3.1.0");
+        service.SavePreference(s => s.BetaUpdates = true);
+        Publish(github, ("3.1.1", false));
+        await updater.CheckAsync();
+        int changes = 0;
+        updater.Changed += () => changes++;
+        updater.Skip();
+        Assert.Equal(1, changes);
+        Assert.Equal("3.1.1", service.Settings.SkippedVersion);
+        Assert.True(updater.IsSkipped);
+        Assert.False(updater.Offers);
+        Assert.False(updater.ShouldRemind());
+        Assert.Equal(UpdateState.Available, updater.State);          // Settings → Updates can still install it
+
+        _clock.Advance(TimeSpan.FromDays(10));
+        await updater.CheckAsync();
+        Assert.False(updater.ShouldRemind());                        // skipped stays skipped
+
+        Publish(github, ("3.1.2", false));
+        await updater.CheckAsync();
+        Assert.False(updater.IsSkipped);
+        Assert.True(updater.Offers);
+        Assert.True(updater.ShouldRemind());
+
+        updater.Skip();
+        updater.Skip(false);
+        Assert.Null(service.Settings.SkippedVersion);
+        Assert.True(updater.Offers);
+    }
+
     [Fact]
     public async Task A_download_is_kept_only_when_its_SHA256_matches()
     {

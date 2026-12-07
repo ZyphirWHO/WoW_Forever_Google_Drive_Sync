@@ -147,7 +147,7 @@ internal sealed class TrayPanel : Window
             _notice.Children.Add(Ui.MessageBar("InterfaceSyncWarning", Ui.Warning, L.F("{0}: settings changed on two computers", w.Version.FolderName), null,
                 [Ui.Button(L.T("Choose…"), () => { Hide(); Actions.Resolve(null, _host, worker); }, ButtonKind.Primary)], stacked: true));
         }
-        if (_host.Updater is { Available: { } r } u && u.State == UpdateState.Available)
+        if (_host.Updater is { Offers: true, State: UpdateState.Available, Available: { } r })
             _notice.Children.Add(Ui.MessageBar("InterfaceSyncAccent", Ui.Download,
                 r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version), null,
                 [Ui.Button(Os.IsWindows ? L.T("Update now") : L.T("Download update"), () => { Hide(); _host.InstallUpdate(); }, ButtonKind.Primary)], stacked: true));

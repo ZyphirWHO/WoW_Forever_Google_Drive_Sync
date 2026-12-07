@@ -11,6 +11,9 @@ internal static class Program
     /// <summary>Set when the player chose Update now (Windows): the checked installer to run after quitting.</summary>
     internal static string? PendingInstaller { get; set; }
 
+    /// <summary>An automatic update: the installer shows no progress window either.</summary>
+    internal static bool InstallQuietly { get; set; }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -59,7 +62,7 @@ internal static class Program
             mutex.Dispose();
             try
             {
-                Process.Start(new ProcessStartInfo(installer, "/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(installer, $"{(InstallQuietly ? "/VERYSILENT" : "/SILENT")} /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS") { UseShellExecute = true });
             }
             catch (Exception e)
             {

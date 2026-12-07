@@ -76,6 +76,19 @@ public sealed class AppSettings
     /// except on a beta build, which keeps getting betas until the player switches it off.
     /// </summary>
     public bool? BetaUpdates { get; set; }
+
+    /// <summary>Windows: install a new version by itself while the game is closed (off unless the player switches it on).</summary>
+    public bool AutoInstallUpdates { get; set; }
+
+    /// <summary>"Skip this version": no more reminders about this version (a newer one is offered again).</summary>
+    public string? SkippedVersion { get; set; }
+
+    /// <summary>The version last announced with a pop-up, and when: betas at most once a day, the same version every few days.</summary>
+    public string? RemindedVersion { get; set; }
+    public DateTime? LastUpdateReminderUtc { get; set; }
+
+    /// <summary>Set just before an automatic update, so the updated app carries on quietly in the tray.</summary>
+    public bool UpdatedQuietly { get; set; }
     public bool SetupComplete { get; set; }
 
     /// <summary>The player's start-at-login choice (null: from before it was remembered).</summary>

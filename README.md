@@ -38,7 +38,8 @@ sponsored by Blizzard Entertainment, Inc.
 - Updates: when it starts, and every few hours while it runs, it asks GitHub whether a newer release of this project is out. That
   request is anonymous. On Windows, **Update now** downloads the new installer, checks its SHA-256 against the one
   GitHub publishes for the release, then quits and lets the installer update it in place and reopen it. On a Mac,
-  it downloads the new disk image in your browser. Switch the automatic check off in Settings.
+  it downloads the new disk image in your browser. Switch the automatic check off in Settings. On Windows you can also let it install updates by itself while the
+  game is closed (off unless you switch it on), and any version can be skipped.
 
 ## Repository layout
 

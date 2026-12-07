@@ -63,6 +63,33 @@ internal static class Dialogs
         return w = Small(ProductInfo.Name, root);
     }
 
+    /// <summary>
+    /// "A new version is available" as a small window, for a Mac (which can't show notifications from an unsigned app):
+    /// Download update, Skip this version, or Later.
+    /// </summary>
+    public static Window UpdateAvailable(string heading, string detail, Action download, Action skip, Action whatsNew)
+    {
+        Window? w = null;
+        var icon = Ui.Icon(Ui.Download, 26, "InterfaceSyncAccent");
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 2, 16, 0);
+        var text = new StackPanel { Spacing = 6, Children = { Ui.Text(heading, 15, FontWeight.SemiBold), Ui.Text(detail, 13) } };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { icon, text } };
+        Grid.SetColumn(text, 1);
+        var get = Ui.Button(L.T("Download update"), () => { w!.Close(); download(); }, ButtonKind.Primary, Ui.Download);
+        get.IsDefault = true;
+        var later = Ui.Button(L.T("Later"), () => w!.Close());
+        later.IsCancel = true;
+        var skipButton = Ui.Button(L.T("Skip this version"), () => { w!.Close(); skip(); }, ButtonKind.Ghost);
+        var notes = Ui.Button(L.T("What's new"), whatsNew, ButtonKind.Ghost);
+        var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { notes, skipButton } };
+        var right = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Children = { later, get } };
+        var buttons = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Margin = new Thickness(0, 16, 0, 0), Children = { left, right } };
+        Grid.SetColumn(right, 1);
+        var root = new StackPanel { Margin = new Thickness(22, 20, 22, 16), Children = { row, buttons } };
+        return w = Small(ProductInfo.Name, root, 560);
+    }
+
     internal static string AboutText =>
         $"{ProductInfo.Tagline}\n\n{ProductInfo.NotAffiliated}\n\n{ProductInfo.TrademarkNotice}\n\nVersion {ProductInfo.DisplayVersion}. {ProductInfo.Licence}.\n\n{ProductInfo.FontCredit}";
 

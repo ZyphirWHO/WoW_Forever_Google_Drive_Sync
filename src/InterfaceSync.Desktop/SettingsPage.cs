@@ -99,7 +99,7 @@ internal sealed class SettingsPage : Page
     {
         var s = Service.Settings;
         var u = Host.Updater;
-        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc,
+        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc, s.AutoInstallUpdates, s.SkippedVersion,
             Host.StartAtLogin?.IsEnabled, Host.StartAtLogin?.SwitchedOffNote, u?.State, u?.Available?.Version, Service.Drive?.MyDrivePath, Service.ProviderName,
             string.Join(",", Service.Versions.Select(v => $"{v.FolderName}{Service.IsEnabled(v)}{Service.RulesFor(v.FolderName).Describe()}")), L.Language);
         if (key == _key) return;
@@ -284,6 +284,19 @@ internal sealed class SettingsPage : Page
             yield return Row(Ui.Sync, L.T("Check for updates automatically"),
                 Os.IsWindows ? L.T("Checks GitHub every few hours; updating takes a few seconds and keeps all your settings.") : L.T("Checks GitHub every few hours. Your settings are kept when you update."),
                 auto);
+            if (Os.IsWindows)
+            {
+                var autoInstall = Switch(L.T("Install updates automatically"), service.Settings.AutoInstallUpdates);
+                autoInstall.IsCheckedChanged += (_, _) =>
+                {
+                    var on = autoInstall.IsChecked == true;
+                    service.SavePreference(s => s.AutoInstallUpdates = on);
+                    service.Log.Info($"Install updates automatically: {(on ? "on" : "off")}.");
+                };
+                yield return Row(Ui.Download, L.T("Install updates automatically"),
+                    L.T("A new version installs itself while the game is closed and no window of this app is open. It takes a few seconds, keeps all your settings, and tells you when it's done. Skipped versions aren't installed."),
+                    autoInstall);
+            }
             var beta = Switch(L.T("Get beta versions"), updater.GetsBetas);
             beta.IsCheckedChanged += (_, _) =>
             {
@@ -324,6 +337,12 @@ internal sealed class SettingsPage : Page
                 title = r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version);
                 detail = Os.IsWindows ? L.F("You have {0}. Updating takes a few seconds and keeps all your settings.", current)
                                       : L.F("You have {0}. Your settings are kept when you update.", current);
+                if (updater.IsSkipped)
+                {
+                    detail += " " + L.T("You chose to skip this version, so it isn't mentioned anywhere else. A newer version is offered as usual.");
+                    buttons.Add(Ui.Button(L.T("Don't skip"), () => updater.Skip(false), ButtonKind.Ghost));
+                }
+                else buttons.Add(Ui.Button(L.T("Skip this version"), () => updater.Skip(), ButtonKind.Ghost));
                 buttons.Add(Ui.Button(L.T("What's new"), () => Actions.OpenLink(Shell, r.Page), ButtonKind.Ghost));
                 buttons.Add(Ui.Button(Os.IsWindows ? L.T("Update now") : L.T("Download update"), Host.InstallUpdate, ButtonKind.Primary, Ui.Download));
                 break;
