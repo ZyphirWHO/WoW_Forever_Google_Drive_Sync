@@ -25,7 +25,7 @@ public static class L
         "General", "Sync", "Cloud", "Backups", "Updates", "Advanced", "Welcome", "Your setup", "Your settings",
         "Key bindings", "Macros", "Enabled addons", "Window layout", "Chat windows", "Game options", "Edit Mode layouts",
         "Other settings", "Game interface",
-        "In sync", "Paused", "Syncing", "Waiting", "Waiting: game running", "World of Warcraft not found",
+        "In sync", "Paused", "Syncing", "Waiting", "Waiting: game running", "Game running on older settings: quit it to get the newer ones", "World of Warcraft not found",
         "No game version is switched on", "Log can't be written", "Game running", "Uploading settings", "Downloading settings",
         "Game closed, waiting for it to finish writing", "Choose which settings to keep",
         "Settings changed on this PC and in the cloud: choose which to keep", "Paused (upload waiting)", "Paused (push waiting)",

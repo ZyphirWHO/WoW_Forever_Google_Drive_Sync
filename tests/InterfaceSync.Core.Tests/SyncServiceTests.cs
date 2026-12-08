@@ -169,10 +169,14 @@ public sealed class SyncServiceTests : IDisposable
 
         // Another PC pushes while this PC changes settings too.
         var commit = CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!;
+        // Both changed at about the same time, so neither is clearly the later session.
         commit.CommitId = "other-pc";
         commit.PushedBy = "WorkLaptop";
+        commit.Files = commit.Files.Select((f, i) => i == 0 ? f with { LastWriteUtc = _clock.UtcNow } : f).ToList();
         commit.Write(_fs, retail.Cloud.CommitFile);
-        File.WriteAllText(Path.Combine(_wow, "_retail_", "WTF", "Account", "PLAYER#1", "macros-cache.txt"), "local edit");
+        var edited = Path.Combine(_wow, "_retail_", "WTF", "Account", "PLAYER#1", "macros-cache.txt");
+        File.WriteAllText(edited, "local edit");
+        File.SetLastWriteTimeUtc(edited, _clock.UtcNow);
 
         PollAfter(s, TimeSpan.FromSeconds(15));
         PollAfter(s, TimeSpan.FromSeconds(15));

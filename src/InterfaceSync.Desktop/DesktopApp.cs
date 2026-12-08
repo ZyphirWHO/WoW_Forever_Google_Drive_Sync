@@ -361,10 +361,18 @@ internal sealed class DesktopApp : Application, IAppHost
     {
         if (!SyncService.ShouldShow(notice.Kind, Service.Settings.Notifications)) return;
         if (notice.Kind == NoticeKind.Uploaded && !Os.IsWindows) return;   // the menu-bar panel says it instead
+        if (notice.Kind == NoticeKind.OlderSettings && !Os.IsWindows)
+        {
+            // Time matters here (quit within minutes), so a Mac, which can't show notifications, gets a window.
+            var w = Dialogs.Message(notice.Message, notice.Title, warning: true);
+            w.Topmost = true;
+            w.Show();
+            return;
+        }
         (string, NoticeAction)? button = notice.Kind switch
         {
             NoticeKind.Conflict => (L.T("Choose which to keep…"), NoticeAction.ChooseWhichToKeep),
-            NoticeKind.Downloaded => (L.T("See activity"), NoticeAction.ShowActivity),
+            NoticeKind.Downloaded or NoticeKind.KeptLatest => (L.T("See activity"), NoticeAction.ShowActivity),
             _ => null,
         };
         bool shown = _notifier.Show(notice.Title, notice.Message, NoticeAction.Open, button);

@@ -29,7 +29,7 @@ public sealed class AppPaths
 /// <summary>The tray icon's colour.</summary>
 public enum OverallState { InSync, Syncing, Waiting, NeedsAttention, Paused }
 
-public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded, Uploaded }
+public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded, Uploaded, OlderSettings, KeptLatest }
 
 /// <summary>Something the player needs to act on (shown as a Windows notification).</summary>
 public sealed record Notice(NoticeKind Kind, string Title, string Message);
@@ -242,6 +242,15 @@ public sealed class SyncService
         UpdateOverall();
         return done;
     }
+
+    private void OnStartedOnOlderSettings(VersionSync w, string other) =>
+        Raise(new Notice(NoticeKind.OlderSettings, L.F("{0}: quit the game to get your newer settings", w.Version.Key),
+            L.F("Newer settings from {0} hadn't been copied in yet when the game started. Quit within 5 minutes and they're copied in; this computer's are backed up.", other)));
+
+    private void OnKeptLatestSession(VersionSync w, KeptLatest kept) =>
+        Raise(new Notice(NoticeKind.KeptLatest, L.F("{0}: kept your latest settings", w.Version.Key), kept.KeptThisComputer
+            ? L.F("Settings changed on {0} after {1}'s, so {0}'s were kept. {1}'s are in Backups if you need them.", kept.ThisComputer, kept.OtherComputer)
+            : L.F("Settings changed on {0} after this computer's, so {0}'s were kept. This computer's are in Backups if you need them.", kept.OtherComputer)));
 
     private void OnUploadedAfterGame(VersionSync w) =>
         Raise(new Notice(NoticeKind.Uploaded, L.T("Your settings are uploaded"),
@@ -665,6 +674,8 @@ public sealed class SyncService
                 worker.Activity += OnActivity;
                 worker.GameStarted += OnGameStarted;
                 worker.UploadedAfterGame += OnUploadedAfterGame;
+                worker.StartedOnOlderSettings += OnStartedOnOlderSettings;
+                worker.KeptLatestSession += OnKeptLatestSession;
                 worker.ProgressChanged += _ => UpdateOverall();
                 workers.Add(worker);
             }

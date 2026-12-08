@@ -119,6 +119,7 @@ public sealed class ActivityEntry
                 ActivityKind.Downloaded => Computer is { Length: > 0 } c ? L.F("Downloaded {0} from {1}", what, c) : L.F("Downloaded {0}", what),
                 ActivityKind.Restored => L.F("Restored {0}", what),
                 ActivityKind.Conflict => L.T("Settings changed on two computers"),
+                ActivityKind.Resolved when Computer is { Length: > 0 } c => L.F("Kept the settings from your latest session, on {0}", c),
                 ActivityKind.Snapshot when Name != null => L.F("Saved the snapshot \"{0}\"", Name),
                 ActivityKind.GameUpdated when Name != null => L.F("Game updated to {0}: saved a copy of the settings", Name),
                 ActivityKind.CleanedUp => L.F("Removed the settings of addons that aren't installed: {0}", what),

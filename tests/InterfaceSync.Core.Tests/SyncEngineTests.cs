@@ -25,6 +25,25 @@ public sealed class SyncEngineTests : IDisposable
         return (a, b);
     }
 
+    /// <summary>
+    /// B's game is open the whole time A plays a session and uploads: B changes settings both before and after A's
+    /// upload, so neither session is clearly the later one. Returns B's outcome once it closes the game.
+    /// </summary>
+    private SyncOutcome PlayAtTheSameTime(SimulatedPc a, SimulatedPc b, (string file, string contents) aWrite, (string file, string contents) bWrite)
+    {
+        b.GameRunning = true;
+        b.Sync.Tick();
+        _world.Clock.Advance(FiveMinutes);
+        b.WriteSetting(@"PLAYER#1\chat-cache.txt", "B early");
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession(aWrite));
+        _world.Clock.Advance(FiveMinutes);
+        b.WriteSetting(bWrite.file, bWrite.contents);
+        b.GameRunning = false;
+        b.Sync.Tick();
+        _world.Clock.Advance(TimeSpan.FromSeconds(15));
+        return b.Sync.Tick();
+    }
+
     // ---------------------------------------------------------------- push after close
 
     [Fact]
@@ -177,7 +196,7 @@ public sealed class SyncEngineTests : IDisposable
     }
 
     [Fact]
-    public void Cloud_change_that_is_not_two_minutes_newer_asks_the_player_instead_of_guessing()
+    public void Cloud_change_that_is_not_two_minutes_newer_is_still_downloaded_when_nothing_changed_here()
     {
         var (a, b) = TwoJoinedPcs();
         Assert.Equal(SyncOutcome.Pushed, b.PlaySession((@"PLAYER#1\macros-cache.txt", "B-latest")));
@@ -189,21 +208,20 @@ public sealed class SyncEngineTests : IDisposable
         a.WriteSetting(@"PLAYER#1\bindings-cache.wtf", "A-skewed");
         Assert.Equal(SyncOutcome.Pushed, a.Sync.SyncNow());
 
+        // B changed nothing since it last synced, so A's settings are simply the latest.
         _world.Clock.UtcNow = bNewest + FiveMinutes;
-        Assert.Equal(SyncOutcome.Conflict, b.Sync.Tick());
-        Assert.Equal("B-latest", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
-        Assert.Equal("A1", b.ReadSetting(@"PLAYER#1\bindings-cache.wtf"));     // nothing overwritten
-        Assert.NotNull(b.Sync.State.Conflict);
+        Assert.Equal(SyncOutcome.Pulled, b.Sync.Tick());
+        Assert.Equal("A-skewed", b.ReadSetting(@"PLAYER#1\bindings-cache.wtf"));
+        Assert.Null(b.Sync.State.Conflict);
     }
 
     [Fact]
     public void Pending_push_is_done_before_any_pull_and_detects_the_conflict()
     {
         var (a, b) = TwoJoinedPcs();
-        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
 
-        // B played offline at the same time, so it has a pending push of its own.
-        Assert.Equal(SyncOutcome.Conflict, b.PlaySession((@"PLAYER#1\bindings-cache.wtf", "from B")));
+        // B played at the same time, so it has a pending push of its own.
+        Assert.Equal(SyncOutcome.Conflict, PlayAtTheSameTime(a, b, (@"PLAYER#1\macros-cache.txt", "from A"), (@"PLAYER#1\bindings-cache.wtf", "from B")));
         Assert.Equal("from B", b.ReadSetting(@"PLAYER#1\bindings-cache.wtf"));
         Assert.Equal("M1", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
     }
@@ -522,8 +540,7 @@ public sealed class SyncEngineTests : IDisposable
     public void Conflict_keeps_local_saves_cloud_copy_and_suggests_the_newer()
     {
         var (a, b) = TwoJoinedPcs();
-        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
-        Assert.Equal(SyncOutcome.Conflict, b.PlaySession((@"PLAYER#1\macros-cache.txt", "from B")));
+        Assert.Equal(SyncOutcome.Conflict, PlayAtTheSameTime(a, b, (@"PLAYER#1\macros-cache.txt", "from A"), (@"PLAYER#1\macros-cache.txt", "from B")));
 
         var conflict = b.Sync.State.Conflict!;
         Assert.Equal("from B", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
@@ -539,8 +556,7 @@ public sealed class SyncEngineTests : IDisposable
     public void Resolving_a_conflict_by_keeping_the_cloud_copy()
     {
         var (a, b) = TwoJoinedPcs();
-        a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A"));
-        b.PlaySession((@"PLAYER#1\macros-cache.txt", "from B"));
+        Assert.Equal(SyncOutcome.Conflict, PlayAtTheSameTime(a, b, (@"PLAYER#1\macros-cache.txt", "from A"), (@"PLAYER#1\macros-cache.txt", "from B")));
 
         Assert.Equal(SyncOutcome.Pulled, b.Sync.ResolveConflict(KeepChoice.Cloud));
         Assert.Equal("from A", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
@@ -552,13 +568,122 @@ public sealed class SyncEngineTests : IDisposable
     public void Resolving_a_conflict_by_keeping_this_pc()
     {
         var (a, b) = TwoJoinedPcs();
-        a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A"));
-        b.PlaySession((@"PLAYER#1\macros-cache.txt", "from B"));
+        Assert.Equal(SyncOutcome.Conflict, PlayAtTheSameTime(a, b, (@"PLAYER#1\macros-cache.txt", "from A"), (@"PLAYER#1\macros-cache.txt", "from B")));
 
         Assert.Equal(SyncOutcome.Pushed, b.Sync.ResolveConflict(KeepChoice.Local));
         Assert.Equal("from B", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
         Assert.Equal(SyncOutcome.Pulled, a.PollAfter(FiveMinutes));
         Assert.Equal("from B", a.ReadSetting(@"PLAYER#1\macros-cache.txt"));
+    }
+
+    // ---------------------------------------------------------------- one computer after the other
+
+    [Fact]
+    public void Playing_here_after_the_other_computer_keeps_this_computers_settings_without_asking()
+    {
+        var (a, b) = TwoJoinedPcs();
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
+        _world.Clock.Advance(TimeSpan.FromHours(1));
+        KeptLatest? kept = null;
+        b.Sync.KeptLatestSession += (_, k) => kept = k;
+        var activity = new List<ActivityEntry>();
+        b.Sync.Activity += activity.Add;
+
+        // B never got A's upload before playing (e.g. the cloud app was slow), then played later.
+        Assert.Equal(SyncOutcome.Pushed, b.PlaySession((@"PLAYER#1\macros-cache.txt", "from B")));
+        Assert.Null(b.Sync.State.Conflict);
+        Assert.Equal("from B", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+        Assert.True(kept!.KeptThisComputer);
+        Assert.Equal("HomePC", kept.OtherComputer);
+        Assert.Contains(activity, e => e.Kind == ActivityKind.Resolved && e.Computer == "WorkLaptop");
+        Assert.Contains(b.Backups.List("_retail_"), x => Directory.Exists(x.Path)
+            && File.Exists(Path.Combine(x.Path, "PLAYER#1", "macros-cache.txt"))
+            && File.ReadAllText(Path.Combine(x.Path, "PLAYER#1", "macros-cache.txt")) == "from A");
+    }
+
+    [Fact]
+    public void Settings_changed_here_before_the_other_computers_session_are_replaced_by_the_later_ones()
+    {
+        var (a, b) = TwoJoinedPcs();
+        // B changed something while syncing was paused, then A played a whole session later and uploaded.
+        b.Sync.Paused = true;
+        b.WriteSetting(@"PLAYER#1\bindings-cache.wtf", "B old change");
+        _world.Clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
+        KeptLatest? kept = null;
+        b.Sync.KeptLatestSession += (_, k) => kept = k;
+
+        b.Sync.Paused = false;
+        Assert.Equal(SyncOutcome.Pulled, b.PollAfter(FiveMinutes));
+        Assert.Equal("from A", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
+        Assert.Equal("A1", b.ReadSetting(@"PLAYER#1\bindings-cache.wtf"));
+        Assert.False(kept!.KeptThisComputer);
+        Assert.Contains(b.Backups.List("_retail_"), x => File.Exists(Path.Combine(x.Path, "PLAYER#1", "bindings-cache.wtf"))
+            && File.ReadAllText(Path.Combine(x.Path, "PLAYER#1", "bindings-cache.wtf")) == "B old change");
+    }
+
+    [Fact]
+    public void Starting_the_game_on_older_settings_warns_and_a_quick_quit_downloads_the_newer_ones()
+    {
+        var (a, b) = TwoJoinedPcs();
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
+        string? warnedAbout = null;
+        b.Sync.StartedOnOlderSettings += (_, other) => warnedAbout = other;
+
+        // B starts the game before it copied A's settings in (it was asleep, or the cloud app was slow).
+        b.GameRunning = true;
+        b.Sync.Tick();
+        Assert.Equal("HomePC", warnedAbout);
+        Assert.Equal(SyncStatus.GameRunning, b.Sync.Status);
+        Assert.Contains("older settings", b.Sync.StatusText);
+
+        // The player quits at once; the game writes its files on the way out.
+        _world.Clock.Advance(TimeSpan.FromMinutes(2));
+        b.WriteSetting(@"PLAYER#1\macros-cache.txt", "M1 rewritten on logout");
+        b.GameRunning = false;
+        b.Sync.Tick();
+        _world.Clock.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(SyncOutcome.Pulled, b.Sync.Tick());
+        Assert.Equal("from A", b.ReadSetting(@"PLAYER#1\macros-cache.txt"));
+        Assert.Null(b.Sync.State.Conflict);
+        Assert.False(b.Sync.State.PullAfterQuickQuit);
+        Assert.Contains(b.Backups.List("_retail_"), x => File.Exists(Path.Combine(x.Path, "PLAYER#1", "macros-cache.txt"))
+            && File.ReadAllText(Path.Combine(x.Path, "PLAYER#1", "macros-cache.txt")) == "M1 rewritten on logout");
+        Assert.Equal("from A", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
+    }
+
+    [Fact]
+    public void Starting_on_settings_that_are_up_to_date_gives_no_warning()
+    {
+        var (a, b) = TwoJoinedPcs();
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
+        Assert.Equal(SyncOutcome.Pulled, b.PollAfter(FiveMinutes));
+        string? warnedAbout = null;
+        b.Sync.StartedOnOlderSettings += (_, other) => warnedAbout = other;
+
+        b.GameRunning = true;
+        b.Sync.Tick();
+        Assert.Null(warnedAbout);
+        Assert.DoesNotContain("older settings", b.Sync.StatusText);
+    }
+
+    [Fact]
+    public void Playing_on_after_the_warning_keeps_this_session_when_it_is_the_later_one()
+    {
+        var (a, b) = TwoJoinedPcs();
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "from A")));
+        _world.Clock.Advance(FiveMinutes);
+
+        b.GameRunning = true;
+        b.Sync.Tick();
+        _world.Clock.Advance(TimeSpan.FromMinutes(40));               // past the quick-quit window
+        b.WriteSetting(@"PLAYER#1\macros-cache.txt", "from B");
+        b.GameRunning = false;
+        b.Sync.Tick();
+        Assert.False(b.Sync.State.PullAfterQuickQuit);
+        _world.Clock.Advance(TimeSpan.FromSeconds(15));
+        Assert.Equal(SyncOutcome.Pushed, b.Sync.Tick());
+        Assert.Equal("from B", File.ReadAllText(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt")));
     }
 
     // ---------------------------------------------------------------- backups

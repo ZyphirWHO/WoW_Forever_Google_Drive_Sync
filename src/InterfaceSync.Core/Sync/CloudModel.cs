@@ -164,6 +164,12 @@ public sealed class VersionState
     /// <summary>True after the first successful sync on this PC.</summary>
     public bool Joined { get; set; }
     public bool PendingPush { get; set; }
+
+    /// <summary>
+    /// The game was opened while newer settings from another computer were waiting and closed again within a few
+    /// minutes: download those instead of uploading the short session (this computer's files are backed up first).
+    /// </summary>
+    public bool PullAfterQuickQuit { get; set; }
     public DateTime? LastPushUtc { get; set; }
     public DateTime? LastPullUtc { get; set; }
 

@@ -49,7 +49,22 @@ public sealed class SyncTiming
 
     /// <summary>Pull only when the cloud's newest file is at least this much newer than the local newest.</summary>
     public TimeSpan PullMargin { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// Opened on older settings and closed within this long: the session is treated as not really played, and the
+    /// newer settings are downloaded instead of asking which to keep.
+    /// </summary>
+    public TimeSpan QuickQuit { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Settings changed in two places count as one session after the other (and the later one is kept without asking)
+    /// only when the earlier one ended at least this long before the later one began: room for clocks that differ.
+    /// </summary>
+    public TimeSpan SessionGap { get; init; } = TimeSpan.FromMinutes(2);
 }
+
+/// <summary>Settings changed in two places, one session after the other: which one was kept without asking.</summary>
+public sealed record KeptLatest(bool KeptThisComputer, string ThisComputer, string OtherComputer);
 
 /// <summary>
 /// Keeps one game version's WTF\Account in step with its cloud copy. One instance per enabled
@@ -149,6 +164,18 @@ public sealed class VersionSync
     /// <summary>Raised when the settings the game wrote as it closed have been uploaded.</summary>
     public event Action<VersionSync>? UploadedAfterGame;
 
+    /// <summary>
+    /// Raised when the game starts while newer settings from another computer (named) haven't been copied in: quitting
+    /// within a few minutes downloads them instead.
+    /// </summary>
+    public event Action<VersionSync, string>? StartedOnOlderSettings;
+
+    /// <summary>Raised when settings changed in two places one after the other and the latest session was kept without asking.</summary>
+    public event Action<VersionSync, KeptLatest>? KeptLatestSession;
+
+    private DateTime? _runningSinceUtc;   // when this run of the game was first seen
+    private string? _olderThan;           // the computer whose newer settings were waiting when the game started
+
     private bool _afterGame;   // the game closed and its settings haven't been uploaded yet
 
     /// <summary>
@@ -175,6 +202,7 @@ public sealed class VersionSync
             if (_wasRunning)
             {
                 // closed since the last look (the player quit and shut down at once)
+                NoteGameClosed(_clock.UtcNow);
                 _wasRunning = false;
                 _afterGame = true;
                 State.PendingPush = true;
@@ -246,17 +274,27 @@ public sealed class VersionSync
                 if (!_wasRunning)
                 {
                     _log.Info($"{Name}: game started. Syncing waits until it closes.");
+                    _runningSinceUtc = now;
+                    _olderThan = NewerSettingsWaiting();
                     try { GameStarted?.Invoke(this); }
                     catch (Exception e) { _log.Warn($"{Name}: {e.Message}"); }
+                    if (_olderThan is { } other)
+                    {
+                        _log.Warn($"{Name}: the game started before the newer settings from {other} were copied in. " +
+                                  $"Quitting within {_timing.QuickQuit.TotalMinutes:0} minutes downloads them instead.");
+                        try { StartedOnOlderSettings?.Invoke(this, other); }
+                        catch (Exception e) { _log.Warn($"{Name}: {e.Message}"); }
+                    }
                 }
                 _wasRunning = true;
                 _closedAtUtc = null;
-                SetStatus(SyncStatus.GameRunning, "Game running");
+                SetStatus(SyncStatus.GameRunning, _olderThan != null ? "Game running on older settings: quit it to get the newer ones" : "Game running");
                 return SyncOutcome.Waiting;
             }
 
             if (_wasRunning)
             {
+                NoteGameClosed(now);
                 _wasRunning = false;
                 _closedAtUtc = now;
                 _afterGame = true;
@@ -297,6 +335,92 @@ public sealed class VersionSync
         }
     }
 
+    /// <summary>
+    /// Whether another computer uploaded settings this one hasn't copied in yet (also while its files are still
+    /// arriving): that computer's name, or null.
+    /// </summary>
+    private string? NewerSettingsWaiting()
+    {
+        try
+        {
+            if (!State.Joined || State.Conflict != null || Paused) return null;
+            var cloud = ReadCloud();
+            if (cloud.CommitId == null || cloud.CommitId == State.LastCommitId) return null;
+            if (cloud.Readiness is not (CloudReadiness.Ready or CloudReadiness.Writing or CloudReadiness.Incomplete or CloudReadiness.OnlineOnly)) return null;
+            var by = cloud.Commit?.PushedBy;
+            if (string.Equals(by, _machineName, StringComparison.OrdinalIgnoreCase)) return null;
+            // Moved on only in what this computer leaves out, or to the same settings: nothing to copy in.
+            if (cloud.Files != null && State.LocalManifest != null && _active.Keep(cloud.Files).IsEquivalentTo(_active.Keep(State.LocalManifest))) return null;
+            return by is { Length: > 0 } ? by : "another computer";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The game closed: a quick quit after starting on older settings means "download the newer ones".</summary>
+    private void NoteGameClosed(DateTime now)
+    {
+        if (_olderThan is { } other && _runningSinceUtc is { } since && now - since <= _timing.QuickQuit)
+        {
+            State.PullAfterQuickQuit = true;
+            _log.Info($"{Name}: the game was closed {(now - since).TotalMinutes:0.#} minute(s) after starting on older settings, " +
+                      $"so the newer settings from {other} are downloaded instead (this PC's are backed up first).");
+        }
+        _olderThan = null;
+        _runningSinceUtc = null;
+    }
+
+    /// <summary>
+    /// Settings changed here and on another computer since the last sync. When one computer's changes all came after
+    /// the other's (the player quit on one, then played on the other), that later session is the one to keep: Local or
+    /// Cloud. Null when they overlap in time or it can't be told; then the player chooses.
+    /// </summary>
+    private KeepChoice? LaterSession(FolderScan local, CloudSnapshot cloud)
+    {
+        if (State.LocalManifest is not { } last || cloud.Files is not { } cloudFiles) return null;
+        var before = _active.Keep(last).ToLookup();
+        static bool Differs(ManifestEntry e, Dictionary<string, ManifestEntry> before) =>
+            !(before.TryGetValue(e.RelativePath, out var b) && Manifest.SameFile(e, b));
+        var mine = local.Manifest.Entries.Where(e => Differs(e, before)).ToList();
+        var theirs = _active.Keep(cloudFiles).Entries.Where(e => Differs(e, before)).ToList();
+        if (mine.Count == 0) return theirs.Count == 0 ? null : KeepChoice.Cloud;
+        if (theirs.Count == 0) return KeepChoice.Local;
+        var gap = _timing.SessionGap;
+        if (mine.Min(e => e.LastWriteUtc) > theirs.Max(e => e.LastWriteUtc) + gap) return KeepChoice.Local;
+        if (theirs.Min(e => e.LastWriteUtc) > mine.Max(e => e.LastWriteUtc) + gap) return KeepChoice.Cloud;
+        return null;
+    }
+
+    /// <summary>Keeps the later session's settings without asking; the other copy is backed up (by the upload or download).</summary>
+    private SyncOutcome KeepLatest(KeepChoice keep, FolderScan local, CloudSnapshot cloud)
+    {
+        var other = cloud.Commit?.PushedBy is { Length: > 0 } by ? by : "another computer";
+        if (cloud.Readiness != CloudReadiness.Ready)
+        {
+            // Not over a copy still arriving: its backup would be incomplete. Decided again once it has all arrived.
+            SetStatus(SyncStatus.WaitingForCloud, cloud.Problem ?? $"Waiting for {Cloud.ProviderName}");
+            return SyncOutcome.Waiting;
+        }
+        _log.Info(keep == KeepChoice.Local
+            ? $"{Name}: settings changed here and on {other}, but every change here came after {other}'s, so this PC's settings from the latest session are kept and uploaded (the cloud copy is backed up first)."
+            : $"{Name}: settings changed here and on {other}, but every change on {other} came after this PC's, so {other}'s settings from the latest session are kept and downloaded (this PC's are backed up first).");
+        var outcome = keep == KeepChoice.Local ? Push(local, cloud, force: true) : Pull(cloud, force: true, reason: "before-keep-cloud");
+        if (outcome is SyncOutcome.Pushed or SyncOutcome.Pulled)
+        {
+            var info = new KeptLatest(keep == KeepChoice.Local, _machineName, other);
+            Record(new ActivityEntry
+            {
+                Utc = _clock.UtcNow, Version = Name, Kind = ActivityKind.Resolved, Computer = keep == KeepChoice.Local ? _machineName : other,
+                Summary = $"Kept the settings from the latest session ({(keep == KeepChoice.Local ? _machineName : other)})",
+            });
+            try { KeptLatestSession?.Invoke(this, info); }
+            catch (Exception e) { _log.Warn($"{Name}: {e.Message}"); }
+        }
+        return outcome;
+    }
+
     /// <summary>Manual "Sync now": same rules, without the after-close wait.</summary>
     public SyncOutcome SyncNow()
     {
@@ -322,6 +446,23 @@ public sealed class VersionSync
         if (ChooseRules(cloud) is { } included) return included;
         var local = ScanLocal();
         bool localChanged = !local.Manifest.IsEquivalentTo(_active.Keep(State.LocalManifest));
+
+        if (State.PullAfterQuickQuit)
+        {
+            // Opened on older settings and closed again at once: the newer settings are what's wanted.
+            if (cloud.CommitId == null || cloud.CommitId == State.LastCommitId)
+            {
+                State.PullAfterQuickQuit = false;   // nothing newer after all: carry on as usual
+                Save();
+            }
+            else if (cloud.Readiness == CloudReadiness.Ready)
+                return Pull(cloud, force: true, reason: "before-pull");
+            else
+            {
+                SetStatus(SyncStatus.WaitingForCloud, cloud.Problem ?? $"Waiting for {Cloud.ProviderName}");
+                return SyncOutcome.Waiting;
+            }
+        }
 
         if (State.PendingPush || localChanged)
         {
@@ -354,6 +495,7 @@ public sealed class VersionSync
             if (localNewest == null || (cloudNewest != null && cloudNewest.Value >= localNewest.Value + _timing.PullMargin))
                 return Pull(cloud, force: false, reason: "before-pull");
 
+            if (LaterSession(local, cloud) == KeepChoice.Cloud) return Pull(cloud, force: false, reason: "before-pull");
             return RaiseConflict(local, cloud,
                 "The cloud copy changed, but it isn't clearly newer than this PC's settings.");
         }
@@ -543,7 +685,10 @@ public sealed class VersionSync
         bool cloudMovedOn = cloud.CommitId != null && cloud.CommitId != State.LastCommitId
                             && cloud.Readiness != CloudReadiness.Writing;
         if (!force && cloudMovedOn)
+        {
+            if (LaterSession(local, cloud) is { } later) return KeepLatest(later, local, cloud);
             return RaiseConflict(local, cloud, "Settings changed on this PC and on another PC since the last sync.");
+        }
 
         if (cloud.Readiness == CloudReadiness.Stale) return Refuse(cloud.Problem!);
         if (!Cloud.IsSafeWriteTarget(out var unsafeReason))
@@ -632,6 +777,7 @@ public sealed class VersionSync
 
         State.Joined = true;
         State.PendingPush = false;
+        State.PullAfterQuickQuit = false;
         State.LastPushUtc = pushedAt;
         State.LastCommitId = commitId;
         State.CloudFolder = Cloud.VersionRoot;
@@ -786,6 +932,7 @@ public sealed class VersionSync
         }
         State.Joined = true;
         State.PendingPush = false;
+        State.PullAfterQuickQuit = false;
         State.LastCommitId = cloud.CommitId;
         State.CloudFolder = Cloud.VersionRoot;
         State.LocalManifest = ScanLocal().Manifest;
