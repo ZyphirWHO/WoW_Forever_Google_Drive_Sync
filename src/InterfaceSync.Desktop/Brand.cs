@@ -279,11 +279,16 @@ internal static class Ui
     {
         var dot = new Avalonia.Controls.Shapes.Ellipse { Width = 8, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         Res(dot, Avalonia.Controls.Shapes.Shape.FillProperty, brush);
+        dot.Margin = new Thickness(0, 0, 6, 0);
         var label = new TextBlock { Text = text, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 300 };
+        // A grid, not a horizontal stack: a stack gives the label unlimited width, so a long text would spill out
+        // of a narrow tile instead of ending in "…".
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { dot, label } };
+        Grid.SetColumn(label, 1);
         var b = new Border
         {
             CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1), Padding = new Thickness(9, 3, 11, 3),
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { dot, label } },
+            Child = row,
         };
         Res(b, Border.BorderBrushProperty, brush);
         b.Background = Brushes.Transparent;

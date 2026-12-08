@@ -138,12 +138,14 @@ internal sealed class HomePage : Page
             details = (w.State.LastError is { Length: > 0 } err && tone == StatusTone.Attention ? err : StatusWords.Details(w, now))
                       + (w.State.PendingPush ? " · " + L.T("upload pending") : "");
         }
+        // The state on its own line under the name: a long state never covers the name, and is cut short with "…"
+        // (the full text in its tooltip) rather than spilling out of the tile.
         var pill = Ui.Pill(status, brush);
-        pill.VerticalAlignment = VerticalAlignment.Top;
+        pill.HorizontalAlignment = HorizontalAlignment.Left;
+        pill.Margin = new Thickness(0, 2, 0, 0);
+        ToolTip.SetTip(pill, status);
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { title, version } };
-        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { titleRow, pill } };
-        Grid.SetColumn(pill, 1);
-        var body = new StackPanel { Spacing = 6, Children = { head, Ui.Text(details, 12, brush: "InterfaceSyncMuted") } };
+        var body = new StackPanel { Spacing = 6, Children = { titleRow, pill, Ui.Text(details, 12, brush: "InterfaceSyncMuted") } };
         if (w != null && Service.RulesFor(v.FolderName).Describe() is { } rules)
             body.Children.Add(Ui.Text(rules, 12, brush: "InterfaceSyncInfo"));
         if (w != null && w.Rules.InstalledAddons != null && Service.UninstalledAddonDataFor(w) is { Addons.Count: > 0 } gone)

@@ -138,7 +138,9 @@ public static class StatusWords
             : L.T(service.StateText);
 
     /// <summary>A game version's state in the interface language.</summary>
-    public static string StatusText(VersionSync w) => string.IsNullOrEmpty(w.StatusText) ? L.T(w.Status.ToString()) : L.T(w.StatusText);
+    public static string StatusText(VersionSync w) =>
+        w.State.Conflict != null ? L.T("Choose which settings to keep")     // short, and right on a Mac too (the engine's text says "this PC")
+        : string.IsNullOrEmpty(w.StatusText) ? L.T(w.Status.ToString()) : L.T(w.StatusText);
 
     /// <summary>"Downloading 12 of 40 files" while a sync is copying, else null.</summary>
     public static string? ProgressText(VersionSync w)

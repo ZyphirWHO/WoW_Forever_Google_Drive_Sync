@@ -3,6 +3,7 @@ using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Themes.Fluent;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using InterfaceSync.Core.Abstractions;
 using InterfaceSync.Core.Logging;
 using InterfaceSync.Core.Platform;
@@ -494,6 +495,41 @@ public sealed class DesktopWindowTests : IDisposable
         Dispatcher.UIThread.RunJobs();
         Assert.Equal("Updates", settings.CurrentSection);
         Assert.Contains("Get beta versions", AllTexts(settings));
+        window.AllowClose();
+    }
+
+    [AvaloniaFact]
+    public void A_long_state_on_a_version_tile_neither_covers_its_name_nor_leaves_the_tile()
+    {
+        var (service, _) = MakeService(setupComplete: true);
+        service.Poll();
+        var worker = service.Workers[0];
+        worker.State.Conflict = new InterfaceSync.Core.Sync.ConflictInfo { Reason = "Settings changed on this PC and on another PC since the last sync." };
+        var window = new MainWindow(new Host(service)) { Width = 1100, Height = 760 };
+        window.Show();
+        window.Navigate("Home");
+        window.Refresh();
+        Dispatcher.UIThread.RunJobs();
+        var home = (HomePage)window.PageFor("Home");
+        Assert.Contains($"{worker.Version.FolderName}: Choose which settings to keep", home.TileTexts);   // short, and no "this PC" on a Mac
+
+        Avalonia.Rect Bounds(Avalonia.Visual v) => new(v.TranslatePoint(new Avalonia.Point(0, 0), window)!.Value, v.Bounds.Size);
+        var texts = home.GetVisualDescendants().OfType<Avalonia.Controls.TextBlock>().ToList();
+        var name = texts.First(t => t.Text == worker.Version.FolderName);
+        var state = texts.First(t => t.Text == "Choose which settings to keep");
+        var tile = name.GetVisualAncestors().OfType<Avalonia.Controls.Border>().First(b => b.Width == 330);
+        Assert.False(Bounds(name).Intersects(Bounds(state)));
+        Assert.True(Bounds(tile).Contains(Bounds(state)));
+
+        // Even a state too long for the tile ends inside it.
+        var pill = Ui.Pill(new string('x', 200), "InterfaceSyncWarning");
+        pill.HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Left;
+        var holder = new Avalonia.Controls.Border { Width = 296, Child = pill };
+        var probe = new Avalonia.Controls.Window { Content = holder, Width = 400, Height = 100 };
+        probe.Show();
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(pill.Bounds.Width <= 296);
+        probe.Close();
         window.AllowClose();
     }
 
