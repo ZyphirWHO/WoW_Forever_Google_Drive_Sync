@@ -72,6 +72,9 @@ public sealed class SimulatedPc
     /// <summary>Optional hook called on every "is the game running?" check.</summary>
     public Func<bool>? RunningOverride { get; set; }
 
+    /// <summary>The clock jumps between polls here, so waiting after sleep is off unless a test asks for it.</summary>
+    public SyncTiming Timing { get; set; } = new() { SettleAfterAway = TimeSpan.Zero };
+
     /// <summary>Simulates the app starting (or the PC rebooting): fresh engine, state from disk.</summary>
     public void Restart()
     {
@@ -87,7 +90,8 @@ public sealed class SimulatedPc
             new StateStore(Fs, DataFolder),
             Log,
             Name,
-            () => RunningOverride?.Invoke() ?? GameRunning);
+            () => RunningOverride?.Invoke() ?? GameRunning,
+            Timing);
     }
 
     /// <summary>Write a settings file as WoW would, stamped with the simulated clock.</summary>

@@ -127,6 +127,24 @@ public sealed class CommitFile
     public DateTime PushedAtUtc { get; set; }
     public List<ManifestEntry> Files { get; set; } = [];
 
+    /// <summary>
+    /// The uploads this one was made on top of, oldest first (null from versions before this was recorded). A computer
+    /// whose own last sync isn't among them knows this upload was made without it: see VersionSync.MissedOurSettings.
+    /// </summary>
+    public List<CommitRef>? Ancestors { get; set; }
+
+    private const int MaxAncestors = 50;
+
+    /// <summary>The history for an upload that replaces <paramref name="current"/>, which the uploader has seen.</summary>
+    public static List<CommitRef> HistoryAfter(CommitFile? current, CommitRef? lastSynced)
+    {
+        var list = new List<CommitRef>(current?.Ancestors ?? []);
+        void Add(CommitRef c) { if (c.Id.Length > 0 && !list.Any(x => x.Id == c.Id)) list.Add(c); }
+        if (lastSynced != null) Add(lastSynced);
+        if (current is { State: CommitState.Committed }) Add(new CommitRef(current.CommitId, current.PushedAtUtc));
+        return list.TakeLast(MaxAncestors).ToList();
+    }
+
     public Manifest ToManifest() => new() { Entries = Files };
 
     public static CommitFile? TryRead(IFileSystem fs, string path)
@@ -139,6 +157,9 @@ public sealed class CommitFile
 
     public void Write(IFileSystem fs, string path) => fs.WriteAllText(path, JsonSerializer.Serialize(this, Json.Options));
 }
+
+/// <summary>An earlier upload: its id and when it was made.</summary>
+public sealed record CommitRef(string Id, DateTime PushedAtUtc);
 
 public enum KeepChoice { Local, Cloud }
 
@@ -153,8 +174,17 @@ public sealed class ConflictInfo
     public string? CloudCommitId { get; set; }
     public string? CloudBackupPath { get; set; }
 
-    /// <summary>The newer copy is the default choice.</summary>
-    public KeepChoice Suggested =>
+    /// <summary>The other computer uploaded without having this computer's latest settings.</summary>
+    public bool MissedOurs { get; set; }
+
+    /// <summary>
+    /// ...and only part of its files reached the cloud's copy, which therefore holds a mix of both computers' files.
+    /// Keeping the cloud then means taking what the other computer changed and keeping the rest of this computer's.
+    /// </summary>
+    public bool Mixed { get; set; }
+
+    /// <summary>The newer copy is the default choice; this computer's when the other upload was made without it.</summary>
+    public KeepChoice Suggested => MissedOurs ? KeepChoice.Local :
         (CloudNewestUtc ?? DateTime.MinValue) > (LocalNewestUtc ?? DateTime.MinValue) ? KeepChoice.Cloud : KeepChoice.Local;
 }
 
@@ -175,6 +205,9 @@ public sealed class VersionState
 
     /// <summary>Commit id of the cloud copy this PC last pushed or pulled.</summary>
     public string? LastCommitId { get; set; }
+
+    /// <summary>When that cloud copy was uploaded.</summary>
+    public DateTime? LastCommitAtUtc { get; set; }
 
     /// <summary>The local folder as it was right after the last sync.</summary>
     public Manifest? LocalManifest { get; set; }

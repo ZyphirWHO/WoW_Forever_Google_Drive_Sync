@@ -131,7 +131,7 @@ internal static class Dialogs
                 Ui.Text(title, 14, FontWeight.SemiBold),
             } };
             ((Control)stack.Children[0]).HorizontalAlignment = HorizontalAlignment.Left;
-            if (newer) stack.Children.Add(Ui.Pill(L.T("Newer"), "InterfaceSyncAccent"));
+            if (newer) stack.Children.Add(Ui.Pill(c.MissedOurs ? L.T("Recommended") : L.T("Newer"), "InterfaceSyncAccent"));
             ((Control)stack.Children[^1]).HorizontalAlignment = HorizontalAlignment.Left;
             stack.Children.Add(Ui.Text(changed is { } t
                 ? L.F("Last changed {0} ({1})", t.ToLocalTime().ToString("ddd d MMM, HH:mm", L.Culture), StatusWords.Ago(t, DateTime.UtcNow))
@@ -152,7 +152,9 @@ internal static class Dialogs
             mac ? L.T("Uses the settings on this Mac and uploads them, replacing the cloud copy.")
                 : L.T("Uses the settings on this PC and uploads them, replacing the cloud copy."));
         var cloud = Side(Ui.Cloud, c.CloudPushedBy != null ? L.F("Cloud copy (from {0})", c.CloudPushedBy) : L.T("Cloud copy"), c.CloudNewestUtc, c.Suggested == KeepChoice.Cloud,
-            L.T("Keep the cloud settings"), KeepChoice.Cloud,
+            c.Mixed ? L.F("Use {0}'s changes", Other(c)) : L.T("Keep the cloud settings"), KeepChoice.Cloud,
+            c.Mixed ? (mac ? L.F("Takes the files {0} changed, keeps the rest of this Mac's, and uploads the result.", Other(c))
+                           : L.F("Takes the files {0} changed, keeps the rest of this PC's, and uploads the result.", Other(c))) :
             mac ? L.T("Downloads the cloud copy, replacing this Mac's settings.") : L.T("Downloads the cloud copy, replacing this PC's settings."));
         mine.Margin = new Thickness(0, 0, 8, 0);
         cloud.Margin = new Thickness(8, 0, 0, 0);
@@ -185,6 +187,12 @@ internal static class Dialogs
     internal static string ConflictReason(ConflictInfo c)
     {
         bool mac = Os.IsMac;
+        if (c.Mixed)
+            return mac ? L.F("{0} uploaded before it had this Mac's latest settings, so the cloud now holds a mix of both.", Other(c))
+                       : L.F("{0} uploaded before it had this PC's latest settings, so the cloud now holds a mix of both.", Other(c));
+        if (c.MissedOurs)
+            return mac ? L.F("{0} uploaded before it had this Mac's latest settings.", Other(c))
+                       : L.F("{0} uploaded before it had this PC's latest settings.", Other(c));
         if (c.Reason.StartsWith("First sync on this PC", StringComparison.Ordinal))
             return mac ? L.T("This Mac's settings are newer than the cloud copy, and this is its first sync. If your cloud app on this Mac isn't fully synced yet, the cloud copy shown here may be out of date.")
                        : L.T("This PC's settings are newer than the cloud copy, and this is its first sync. If your cloud app on this PC isn't fully synced yet, the cloud copy shown here may be out of date.");
@@ -194,6 +202,8 @@ internal static class Dialogs
         return mac ? L.T("Settings changed on this Mac and on another computer since the last sync.")
                    : L.T("Settings changed on this PC and on another computer since the last sync.");
     }
+
+    private static string Other(ConflictInfo c) => c.CloudPushedBy is { Length: > 0 } by ? by : L.T("Another computer");
 
     internal static string Format(DateTime? utc) => utc?.ToLocalTime().ToString("g") ?? "never";
 }

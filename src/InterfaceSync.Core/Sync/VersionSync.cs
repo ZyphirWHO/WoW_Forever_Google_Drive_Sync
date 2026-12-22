@@ -61,6 +61,21 @@ public sealed class SyncTiming
     /// only when the earlier one ended at least this long before the later one began: room for clocks that differ.
     /// </summary>
     public TimeSpan SessionGap { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// After the computer wakes or the app starts, an upload waits this long, so the cloud app can first bring in what
+    /// other computers uploaded meanwhile. Not when shutting down, and not for "Sync now".
+    /// </summary>
+    public TimeSpan SettleAfterAway { get; init; } = TimeSpan.FromMinutes(3);
+
+    /// <summary>No poll for this long means the computer was asleep.</summary>
+    public TimeSpan AwayGap { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// When another computer uploaded without this one's settings and none of the awaited files changed for this long,
+    /// they aren't coming: the player is asked instead of waiting on.
+    /// </summary>
+    public TimeSpan StuckAfter { get; init; } = TimeSpan.FromMinutes(5);
 }
 
 /// <summary>Settings changed in two places, one session after the other: which one was kept without asking.</summary>
@@ -88,6 +103,10 @@ public sealed class VersionSync
     private bool _wasRunning;
     private DateTime? _closedAtUtc;
     private string? _lastLoggedProblem;
+    private DateTime? _lastTickUtc;
+    private DateTime? _settleUntilUtc;
+    private string? _awaitedKey;
+    private DateTime _awaitedSinceUtc;
 
     public VersionSync(
         GameVersion version,
@@ -210,6 +229,7 @@ public sealed class VersionSync
             }
             if (Paused || State.Conflict != null) return true;
             _closedAtUtc = null;
+            _settleUntilUtc = null;
             _log.Info($"{Name}: the computer is shutting down or {ProductInfo.Name} is closing: uploading now.");
             AfterGame(Guard(() => Evaluate(manual: false)));
             return !UploadDue;
@@ -268,6 +288,7 @@ public sealed class VersionSync
         {
             bool running = _isGameRunning();
             var now = _clock.UtcNow;
+            NoteAway(now);
 
             if (running)
             {
@@ -359,6 +380,58 @@ public sealed class VersionSync
         }
     }
 
+    /// <summary>Notices that the app just started after a while, or that the computer slept (no polls for minutes).</summary>
+    private void NoteAway(DateTime now)
+    {
+        var lastSync = State.LastPushUtc > State.LastPullUtc || State.LastPullUtc == null ? State.LastPushUtc : State.LastPullUtc;
+        if ((_lastTickUtc ?? lastSync) is { } last && now - last > _timing.AwayGap)
+            _settleUntilUtc = now + _timing.SettleAfterAway;
+        _lastTickUtc = now;
+    }
+
+    /// <summary>
+    /// The cloud's current upload was made by a computer that didn't have the settings this one last synced (its cloud
+    /// app hadn't downloaded them yet), so it isn't simply "newer": taking it would drop this computer's changes, and
+    /// files this computer uploaded in between can sit in the cloud where the other's list expects its own older ones.
+    /// </summary>
+    private bool MissedOurSettings(FolderScan local, CloudSnapshot cloud)
+    {
+        if (cloud.Commit is not { } commit || cloud.Files is not { } files) return false;
+        if (State.LastCommitId is not { } last || commit.CommitId == last) return false;
+        if (cloud.Readiness is not (CloudReadiness.Ready or CloudReadiness.Incomplete)) return false;
+        if (string.Equals(commit.PushedBy, _machineName, StringComparison.OrdinalIgnoreCase)) return false;
+        var theirs = _active.Keep(files);
+        if (theirs.IsEquivalentTo(local.Manifest)) return false;
+
+        if (commit.Ancestors is { } history)
+        {
+            // Only certain when the recorded history reaches back past our upload.
+            var ourTime = State.LastCommitAtUtc ?? (State.LastPushUtc > (State.LastPullUtc ?? DateTime.MinValue) ? State.LastPushUtc : null);
+            return ourTime is { } at && history.Count > 0 && history.All(h => h.Id != last) && history.Min(h => h.PushedAtUtc) < at;
+        }
+
+        // Uploaded by a version that recorded no history: it lists older versions of files than the ones last synced
+        // here. While files are missing, that counts only for a file the cloud still holds as this computer had it.
+        if (State.LocalManifest is not { } synced) return false;
+        var ours = _active.Keep(synced).ToLookup();
+        return theirs.Entries.Any(e => ours.TryGetValue(e.RelativePath, out var o) && o.LastWriteUtc > e.LastWriteUtc + Manifest.TimeTolerance
+            && (cloud.Readiness == CloudReadiness.Ready
+                || cloud.Awaited.TryGetValue(e.RelativePath, out var inCloud) && inCloud != null && Manifest.SameFile(inCloud, o)));
+    }
+
+    /// <summary>Whether the awaited files have stopped arriving (or none are awaited).</summary>
+    private bool StoppedArriving(CloudSnapshot cloud)
+    {
+        if (cloud.Readiness == CloudReadiness.Ready) return true;
+        var key = cloud.CommitId + "|" + string.Join("|", cloud.Awaited.Select(a => $"{a.Key}:{a.Value?.Size}"));
+        if (key != _awaitedKey)
+        {
+            _awaitedKey = key;
+            _awaitedSinceUtc = _clock.UtcNow;
+        }
+        return _clock.UtcNow - _awaitedSinceUtc >= _timing.StuckAfter;
+    }
+
     /// <summary>The game closed: a quick quit after starting on older settings means "download the newer ones".</summary>
     private void NoteGameClosed(DateTime now)
     {
@@ -447,6 +520,19 @@ public sealed class VersionSync
         var local = ScanLocal();
         bool localChanged = !local.Manifest.IsEquivalentTo(_active.Keep(State.LocalManifest));
 
+        if (MissedOurSettings(local, cloud))
+        {
+            if (!StoppedArriving(cloud))
+            {
+                SetStatus(SyncStatus.WaitingForCloud, cloud.Problem ?? $"Waiting for {Cloud.ProviderName}");
+                return SyncOutcome.Waiting;
+            }
+            return RaiseConflict(local, cloud,
+                $"{cloud.Commit!.PushedBy} uploaded its settings without having this PC's latest ones" +
+                (cloud.Readiness == CloudReadiness.Ready ? "." : $", so the cloud copy holds a mix of both ({cloud.Awaited.Count} file(s) it lists were never uploaded)."),
+                missedOurs: true);
+        }
+
         if (State.PullAfterQuickQuit)
         {
             // Opened on older settings and closed again at once: the newer settings are what's wanted.
@@ -472,6 +558,12 @@ public sealed class VersionSync
                 Save();
                 _log.Info($"{Name}: nothing changed locally, no push needed.");
             }
+            else if (!manual && _settleUntilUtc is { } until && _clock.UtcNow < until && cloud.CommitId == State.LastCommitId)
+            {
+                LogOnce($"{Name}: this computer was just started or woken, so the upload waits until {until.ToLocalTime():t} for {Cloud.ProviderName} to bring in newer settings first.");
+                SetStatus(SyncStatus.WaitingForCloud, "Checking for newer settings before uploading");
+                return SyncOutcome.Waiting;
+            }
             else
             {
                 return Push(local, cloud, force: false);
@@ -486,6 +578,7 @@ public sealed class VersionSync
             if (_active.Keep(cloud.Files).IsEquivalentTo(local.Manifest))
             {
                 State.LastCommitId = cloud.CommitId;
+                State.LastCommitAtUtc = cloud.Commit?.PushedAtUtc;
                 Save();
                 SetIdle();
                 return SyncOutcome.NothingToDo;
@@ -703,6 +796,7 @@ public sealed class VersionSync
         ReportConflictCopies(cloudScan, "the cloud copy");
         var cloudFiles = cloudScan.Manifest.ToLookup();
         var commitId = NewCommitId();
+        var history = CommitFile.HistoryAfter(cloud.Commit, State is { LastCommitId: { } last, LastCommitAtUtc: { } lastAt } ? new CommitRef(last, lastAt) : null);
 
         new CommitFile
         {
@@ -711,6 +805,7 @@ public sealed class VersionSync
             PushedBy = _machineName,
             PushedAtUtc = _clock.UtcNow,
             Files = cloud.Commit?.Files ?? [],
+            Ancestors = history,
         }.Write(_fs, Cloud.CommitFile);
 
         // Never overwrite or delete a cloud file without a backup. With no commit file the cloud copy
@@ -768,6 +863,7 @@ public sealed class VersionSync
             CommitId = commitId,
             PushedBy = _machineName,
             PushedAtUtc = pushedAt,
+            Ancestors = history,
             // What this computer leaves out stays in the cloud as other computers uploaded it.
             Files = local.Manifest.Entries.Concat(cloudScan.Manifest.Entries.Where(e => _active.Excludes(e.RelativePath)))
                 .OrderBy(e => e.RelativePath, StringComparer.OrdinalIgnoreCase).ToList(),
@@ -780,6 +876,7 @@ public sealed class VersionSync
         State.PullAfterQuickQuit = false;
         State.LastPushUtc = pushedAt;
         State.LastCommitId = commitId;
+        State.LastCommitAtUtc = pushedAt;
         State.CloudFolder = Cloud.VersionRoot;
         State.LocalManifest = local.Manifest;
         State.Conflict = null;
@@ -849,7 +946,7 @@ public sealed class VersionSync
         {
             ReportProgress(SyncProgress.Downloading, fetched++, changed.Count);
             var target = PathUtil.FromRelative(staging, entry.RelativePath);
-            _fs.CopyFile(PathUtil.FromRelative(Cloud.Account, entry.RelativePath), target);
+            _fs.CopyFile(PathUtil.FromRelative(Cloud.Account, cloud.StoredAs.GetValueOrDefault(entry.RelativePath, entry.RelativePath)), target);
             var copiedSize = _fs.GetFileInfo(target).Size;
             if (copiedSize != entry.Size)
             {
@@ -934,6 +1031,7 @@ public sealed class VersionSync
         State.PendingPush = false;
         State.PullAfterQuickQuit = false;
         State.LastCommitId = cloud.CommitId;
+        State.LastCommitAtUtc = cloud.Commit?.PushedAtUtc;
         State.CloudFolder = Cloud.VersionRoot;
         State.LocalManifest = ScanLocal().Manifest;
         State.Conflict = null;
@@ -952,7 +1050,7 @@ public sealed class VersionSync
 
     // ------------------------------------------------------------------ conflicts
 
-    private SyncOutcome RaiseConflict(FolderScan local, CloudSnapshot cloud, string reason)
+    private SyncOutcome RaiseConflict(FolderScan local, CloudSnapshot cloud, string reason, bool missedOurs = false)
     {
         var backup = _backups.Create(Name, Cloud.Account, "cloud-copy-conflict");
         State.Conflict = new ConflictInfo
@@ -965,6 +1063,8 @@ public sealed class VersionSync
             LocalMachine = _machineName,
             CloudCommitId = cloud.CommitId,
             CloudBackupPath = backup?.Path,
+            MissedOurs = missedOurs,
+            Mixed = missedOurs && cloud.Readiness == CloudReadiness.Incomplete,
         };
         Save();
         Record(new ActivityEntry
@@ -992,11 +1092,34 @@ public sealed class VersionSync
                     _active = (State.AppliedRules ?? SyncRules.None).Union(Rules);
                     return Push(ScanLocal(), cloud, force: true);
                 }
-                _log.Info($"{Name}: you chose to keep the cloud settings. Downloading them (this PC's are backed up first).");
                 _active = (State.AppliedRules ?? SyncRules.None).Union(Rules);
+                if (State.Conflict is { Mixed: true } && cloud.Readiness == CloudReadiness.Incomplete) return TakeTheirChanges(cloud);
+                _log.Info($"{Name}: you chose to keep the cloud settings. Downloading them (this PC's are backed up first).");
                 return Pull(cloud, force: true, reason: "before-keep-cloud");
             });
         }
+    }
+
+    /// <summary>
+    /// "Keep the cloud" when the cloud holds a mix (see <see cref="ConflictInfo.Mixed"/>): the other computer's files that
+    /// did arrive replace this one's (backed up first), the rest stays, and the whole set is uploaded so the cloud's
+    /// list and files agree again.
+    /// </summary>
+    private SyncOutcome TakeTheirChanges(CloudSnapshot cloud)
+    {
+        var by = cloud.Commit!.PushedBy;
+        _log.Info($"{Name}: you chose {by}'s settings. Its files that reached the cloud are downloaded (this PC's are backed up first); " +
+                  $"the {cloud.Awaited.Count} that never did stay as they are on this PC.");
+        var merged = ScanLocal().Manifest.ToLookup();
+        foreach (var e in _active.Keep(cloud.Files).Entries)
+            if (!cloud.Awaited.ContainsKey(e.RelativePath)) merged[e.RelativePath] = e;
+        var arrived = new CloudSnapshot
+        {
+            Readiness = CloudReadiness.Ready, Commit = cloud.Commit, CommitId = cloud.CommitId, StoredAs = cloud.StoredAs,
+            Files = new Manifest { Entries = merged.Values.OrderBy(e => e.RelativePath, StringComparer.OrdinalIgnoreCase).ToList() },
+        };
+        var outcome = Pull(arrived, force: true, reason: "before-keep-cloud");
+        return outcome == SyncOutcome.Pulled ? Push(ScanLocal(), ReadCloud(), force: true) : outcome;
     }
 
     /// <summary>Puts back what a failed pull already changed: the backed-up originals, and removes files it added.</summary>
@@ -1203,6 +1326,32 @@ public sealed class VersionSync
         public string? CommitId { get; init; }
         public Manifest? Files { get; init; }
         public string? Problem { get; init; }
+
+        /// <summary>Listed files that aren't in the cloud folder as listed: what is there instead (null: nothing).</summary>
+        public SortedDictionary<string, ManifestEntry?> Awaited { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>Listed files found under a cloud app's duplicate name ("Name (1).lua"): where they really are.</summary>
+        public Dictionary<string, string> StoredAs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Two computers that each created the same file leave two files of one name in Google Drive, shown as "Name.lua"
+    /// and "Name (1).lua", and which gets which name differs per computer. The one matching the upload is the right one.
+    /// </summary>
+    private string? DuplicateHolding(ManifestEntry wanted, FolderScan scan)
+    {
+        var path = wanted.RelativePath;
+        int slash = path.LastIndexOfAny(['\\', '/']) + 1, dot = path.LastIndexOf('.');
+        if (dot < slash) dot = path.Length;
+        string stem = path[..dot] + " (", end = ")" + path[dot..];
+        foreach (var copy in scan.ConflictCopies)
+        {
+            if (!copy.StartsWith(stem, StringComparison.OrdinalIgnoreCase) || !copy.EndsWith(end, StringComparison.OrdinalIgnoreCase)
+                || copy.Length <= stem.Length + end.Length || !copy[stem.Length..^end.Length].All(char.IsAsciiDigit)) continue;
+            var info = _fs.GetFileInfo(PathUtil.FromRelative(Cloud.Account, copy));
+            if (!info.IsOnlineOnly && Manifest.SameFile(new ManifestEntry(path, info.Size, info.LastWriteUtc), wanted)) return copy;
+        }
+        return null;
     }
 
     internal CloudSnapshot ReadCloud()
@@ -1259,16 +1408,22 @@ public sealed class VersionSync
 
         var present = scan.Manifest.ToLookup();
         var notYet = new List<string>();
+        var awaited = new SortedDictionary<string, ManifestEntry?>(StringComparer.OrdinalIgnoreCase);
+        var storedAs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in files.Entries)
         {
-            if (!present.TryGetValue(e.RelativePath, out var p))
+            bool there = present.TryGetValue(e.RelativePath, out var p);
+            if (there && p!.Size == e.Size) continue;
+            if (DuplicateHolding(e, scan) is { } copy) { storedAs[e.RelativePath] = copy; continue; }
+            awaited[e.RelativePath] = p;
+            if (!there)
                 notYet.Add(scan.Links.Contains(e.RelativePath, StringComparer.OrdinalIgnoreCase)
                     ? $"{e.RelativePath} (skipped: it is a link)"
                     : scan.ConflictCopies.Contains(e.RelativePath, StringComparer.OrdinalIgnoreCase)
                         ? $"{e.RelativePath} (looks like a conflict copy)"
                         : $"{e.RelativePath} (not there yet)");
-            else if (p.Size != e.Size)
-                notYet.Add($"{e.RelativePath} ({p.Size} bytes, expected {e.Size})");
+            else
+                notYet.Add($"{e.RelativePath} ({p!.Size} bytes, expected {e.Size})");
         }
         int missing = notYet.Count;
         if (missing > 0)
@@ -1278,7 +1433,7 @@ public sealed class VersionSync
                     string.Join("; ", notYet.Take(10)) + (missing > 10 ? $"; and {missing - 10} more" : ""));
             return new CloudSnapshot
             {
-                Readiness = CloudReadiness.Incomplete, Commit = commit, CommitId = commit.CommitId, Files = files,
+                Readiness = CloudReadiness.Incomplete, Commit = commit, CommitId = commit.CommitId, Files = files, Awaited = awaited, StoredAs = storedAs,
                 Problem = $"{Cloud.ProviderName} is still downloading {missing} file(s) from {commit.PushedBy}",
             };
         }
@@ -1291,7 +1446,7 @@ public sealed class VersionSync
             return new CloudSnapshot { Readiness = s.Readiness, Commit = commit, CommitId = commit.CommitId, Files = files, Problem = s.Problem };
         }
 
-        return new CloudSnapshot { Readiness = CloudReadiness.Ready, Commit = commit, CommitId = commit.CommitId, Files = files };
+        return new CloudSnapshot { Readiness = CloudReadiness.Ready, Commit = commit, CommitId = commit.CommitId, Files = files, StoredAs = storedAs };
     }
 
     /// <summary>Another PC's commit file anywhere in the app's cloud folders (current or earlier name), if any.</summary>
