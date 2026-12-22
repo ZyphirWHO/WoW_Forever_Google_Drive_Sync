@@ -15,6 +15,7 @@ public sealed record FileEntryInfo(string FullPath, long Size, DateTime LastWrit
     /// <summary>FILE_ATTRIBUTE_UNPINNED: cloud apps may free up this file's space.</summary>
     public const FileAttributes Unpinned = (FileAttributes)0x00100000;
 
+    /// <summary>A symbolic link or junction (never synced). Cloud apps' own placeholder files don't count.</summary>
     public bool IsReparsePoint => (Attributes & FileAttributes.ReparsePoint) != 0;
 
     /// <summary>True when the bytes are not on this PC yet (Drive streaming "online-only").</summary>

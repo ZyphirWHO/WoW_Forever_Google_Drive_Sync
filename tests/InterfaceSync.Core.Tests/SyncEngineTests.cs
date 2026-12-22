@@ -576,6 +576,42 @@ public sealed class SyncEngineTests : IDisposable
         Assert.Equal("from B", a.ReadSetting(@"PLAYER#1\macros-cache.txt"));
     }
 
+    [Fact]
+    public void Waiting_for_cloud_files_logs_which_ones_and_why()
+    {
+        var (a, b) = TwoJoinedPcs();
+        Assert.Equal(SyncOutcome.Pushed, a.PlaySession((@"PLAYER#1\macros-cache.txt", "a longer macro file")));
+        // The cloud app on B hasn't brought this file down yet.
+        File.Delete(Path.Combine(_world.CloudAccount(), "PLAYER#1", "macros-cache.txt"));
+
+        Assert.Equal(SyncOutcome.Waiting, b.PollAfter(FiveMinutes));
+        Assert.Contains(b.Log.Lines, l => l.Message.Contains("waiting for 1 file(s)") && l.Message.Contains("macros-cache.txt (not there yet)"));
+    }
+
+    [Fact]
+    public void A_real_link_is_still_skipped_but_an_ordinary_file_is_not()
+    {
+        if (OperatingSystem.IsWindows()) return;   // making links needs extra rights there
+        var dir = Path.Combine(Path.GetTempPath(), "is-links-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var file = Path.Combine(dir, "real.lua");
+            File.WriteAllText(file, "x");
+            var link = Path.Combine(dir, "link.lua");
+            File.CreateSymbolicLink(link, file);
+            var fs = new InterfaceSync.Core.Platform.PhysicalFileSystem();
+            Assert.False(fs.IsReparsePoint(file));
+            Assert.False(fs.GetFileInfo(file).IsReparsePoint);
+            Assert.True(fs.IsReparsePoint(link));
+            Assert.True(fs.GetFileInfo(link).IsReparsePoint);
+            var scan = FolderScanner.Scan(fs, dir);
+            Assert.Equal("real.lua", Assert.Single(scan.Manifest.Entries).RelativePath);
+            Assert.Equal("link.lua", Assert.Single(scan.Links));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
     // ---------------------------------------------------------------- one computer after the other
 
     [Fact]

@@ -1258,15 +1258,30 @@ public sealed class VersionSync
         if (files.IsEmpty) return new CloudSnapshot { Readiness = CloudReadiness.Empty, Commit = commit, CommitId = commit.CommitId };
 
         var present = scan.Manifest.ToLookup();
-        int missing = 0;
+        var notYet = new List<string>();
         foreach (var e in files.Entries)
-            if (!present.TryGetValue(e.RelativePath, out var p) || p.Size != e.Size) missing++;
+        {
+            if (!present.TryGetValue(e.RelativePath, out var p))
+                notYet.Add(scan.Links.Contains(e.RelativePath, StringComparer.OrdinalIgnoreCase)
+                    ? $"{e.RelativePath} (skipped: it is a link)"
+                    : scan.ConflictCopies.Contains(e.RelativePath, StringComparer.OrdinalIgnoreCase)
+                        ? $"{e.RelativePath} (looks like a conflict copy)"
+                        : $"{e.RelativePath} (not there yet)");
+            else if (p.Size != e.Size)
+                notYet.Add($"{e.RelativePath} ({p.Size} bytes, expected {e.Size})");
+        }
+        int missing = notYet.Count;
         if (missing > 0)
+        {
+            // Once per upload: which files, and why, so a wait that never ends can be told from a slow download.
+            LogOnce($"{Name}: waiting for {missing} file(s) of {commit.PushedBy}'s upload {commit.CommitId} to arrive in {Cloud.Account}: " +
+                    string.Join("; ", notYet.Take(10)) + (missing > 10 ? $"; and {missing - 10} more" : ""));
             return new CloudSnapshot
             {
                 Readiness = CloudReadiness.Incomplete, Commit = commit, CommitId = commit.CommitId, Files = files,
                 Problem = $"{Cloud.ProviderName} is still downloading {missing} file(s) from {commit.PushedBy}",
             };
+        }
 
         var wanted = new HashSet<string>(files.Entries.Select(e => e.RelativePath), StringComparer.OrdinalIgnoreCase);
         int onlineOnly = scan.OnlineOnly.Count(wanted.Contains);

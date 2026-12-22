@@ -18,7 +18,10 @@ public sealed class PhysicalFileSystem : IFileSystem
         {
             FileSystemInfo info = Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path);
             if (!info.Exists) return false;
-            return (info.Attributes & FileAttributes.ReparsePoint) != 0 || info.LinkTarget != null;
+            // Only a real link (symbolic link or junction). Cloud apps that use Windows' cloud files (Google Drive,
+            // OneDrive, iCloud, Dropbox) mark every file and folder they manage as a reparse point too, even once
+            // it is fully downloaded: those are ordinary files and must be synced, not skipped as links.
+            return info.LinkTarget != null;
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
@@ -31,7 +34,9 @@ public sealed class PhysicalFileSystem : IFileSystem
     public FileEntryInfo GetFileInfo(string path)
     {
         var fi = new FileInfo(path);
-        var attrs = fi.Attributes;
+        // ReparsePoint is reported only for a real link; a cloud app's file keeps it for its own bookkeeping (see
+        // IsReparsePoint). Whether its bytes are on this PC is told by the online-only attributes instead.
+        var attrs = fi.Attributes & ~FileAttributes.ReparsePoint;
         if (fi.LinkTarget != null) attrs |= FileAttributes.ReparsePoint;
         // macOS cloud placeholders are marked with the SF_DATALESS flag, not Windows attributes:
         // report them the same way so every provider's online-only check works unchanged.
