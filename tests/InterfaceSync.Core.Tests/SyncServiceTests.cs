@@ -1,4 +1,5 @@
 using InterfaceSync.Core.Abstractions;
+using InterfaceSync.Core.Detection;
 using InterfaceSync.Core.Logging;
 using InterfaceSync.Core.Platform;
 using InterfaceSync.Core.Service;
@@ -256,6 +257,112 @@ public sealed class SyncServiceTests : IDisposable
         Assert.NotEqual(uploaded, CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!.CommitId);
         Assert.Equal(OverallState.InSync, s.State);
         Assert.Equal(NoticeKind.Uploaded, _notices[^1].Kind);
+    }
+
+    [Fact]
+    public void Google_Drive_is_opened_once_when_closed_but_never_during_a_game_or_against_the_players_wish()
+    {
+        Directory.CreateDirectory(MirrorDrive);
+        InstallGoogleDrive();
+        var s = Service();
+        var started = new List<string>();
+        s.StartProgram = (program, _) => { started.Add(program); RunGoogleDrive(); };
+        s.Start();
+        void Wait(int minutes) { for (int i = 0; i < minutes * 4; i++) PollAfter(s, TimeSpan.FromSeconds(15)); }
+
+        Launch("_retail_");
+        Wait(5);
+        Assert.Empty(started);                                          // playing: only told
+        Assert.Equal(NoticeKind.CloudAppClosed, Assert.Single(_notices).Kind);
+        _processes.Processes.Clear();
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.EndsWith("GoogleDriveFS.exe", Assert.Single(started));   // right after the game
+        Wait(5);
+        Assert.Equal(OverallState.InSync, s.State);
+
+        _processes.Processes.Clear();                                   // the player closes it again
+        Wait(90);
+        Assert.Single(started);
+        Assert.Equal(OverallState.NeedsAttention, s.State);
+
+        RunGoogleDrive();
+        Wait(1);
+        s.SavePreference(x => x.OpenCloudApp = false);
+        _processes.Processes.Clear();
+        Wait(5);
+        Assert.Single(started);                                         // switched off
+        RunGoogleDrive();
+        Wait(1);
+        s.SavePreference(x => x.OpenCloudApp = true);
+        _processes.Processes.Clear();
+        Wait(5);
+        Assert.Equal(2, started.Count);                                 // a new outage, much later
+    }
+
+    [Theory]
+    [InlineData(CloudProvider.GoogleDrive, @"C:\Program Files\Google\Drive File Stream\120.0.1.0\GoogleDriveFS.exe", "GoogleDriveFS")]
+    [InlineData(CloudProvider.OneDrive, @"C:\Users\Player\AppData\Local\Microsoft\OneDrive\OneDrive.exe", "OneDrive")]
+    [InlineData(CloudProvider.OneDrive, @"C:\Program Files\Microsoft OneDrive\OneDrive.exe", "OneDrive")]
+    [InlineData(CloudProvider.Dropbox, @"C:\Program Files (x86)\Dropbox\Client\Dropbox.exe", "Dropbox")]
+    [InlineData(CloudProvider.ICloudDrive, @"C:\Users\Player\AppData\Local\Packages\AppleInc.iCloud_nzyj5cx40ttqa\x.dat", "iCloudDrive")]
+    [InlineData(CloudProvider.ICloudDrive, @"C:\Users\Player\AppData\Local\Packages\AppleInc.iCloud_nzyj5cx40ttqa\x.dat", "iCloudHome")]
+    public void Every_cloud_app_on_Windows_is_noticed_when_closed(CloudProvider provider, string installed, string process)
+    {
+        var env = new FakeEnvironment();
+        env.Variables["ProgramFiles"] = @"C:\Program Files";
+        env.Variables["ProgramFiles(x86)"] = @"C:\Program Files (x86)";
+        var processes = new FakeProcessList();
+        var fs = new InMemoryFileSystem();
+        Assert.Null(CloudApp.InstalledButClosed(fs, processes, env, provider));      // not installed: can't tell
+        fs.File(installed, "x");
+        Assert.Equal(provider == CloudProvider.ICloudDrive ? CloudApp.ICloudStoreApp : installed,
+            CloudApp.InstalledButClosed(fs, processes, env, provider));
+        processes.Processes.Add(new ProcessEntry(1, process, null));
+        Assert.Null(CloudApp.InstalledButClosed(fs, processes, env, provider));
+    }
+
+    [Theory]
+    [InlineData(CloudProvider.GoogleDrive, "Google Drive")]
+    [InlineData(CloudProvider.OneDrive, "OneDrive")]
+    [InlineData(CloudProvider.Dropbox, "Dropbox")]
+    [InlineData(CloudProvider.ICloudDrive, null)]                                    // part of macOS: always there
+    public void Every_cloud_app_on_a_Mac_is_noticed_when_closed(CloudProvider provider, string? name)
+    {
+        var env = FakeEnvironment.Mac();
+        var processes = new FakeProcessList();
+        var fs = new InMemoryFileSystem();
+        if (name != null) fs.File($"/Applications/{name}.app/Contents/Info.plist", "x");
+        Assert.Equal(name == null ? null : $"/Applications/{name}.app", CloudApp.InstalledButClosed(fs, processes, env, provider));
+        processes.Processes.Add(new ProcessEntry(1, name ?? "bird", null));
+        Assert.Null(CloudApp.InstalledButClosed(fs, processes, env, provider));
+    }
+
+    [Fact]
+    public void Says_so_when_opening_Google_Drive_did_not_help()
+    {
+        Directory.CreateDirectory(MirrorDrive);
+        InstallGoogleDrive();
+        var s = Service();
+        int tries = 0;
+        s.StartProgram = (_, _) => tries++;
+        s.Start();
+        for (int i = 0; i < 10; i++) PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(1, tries);
+        Assert.Empty(_notices);                                         // still starting
+        for (int i = 0; i < 10; i++) PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(1, tries);
+        Assert.Equal(NoticeKind.CloudAppClosed, Assert.Single(_notices).Kind);
+    }
+
+    [Theory]
+    [InlineData("GoogleDriveFS.exe", "\"C:\\Program Files\\Google\\Drive File Stream\\1.0\\GoogleDriveFS.exe\" --quiet-option", "--quiet-option")]
+    [InlineData("GoogleDriveFS.exe", null, "")]
+    [InlineData("OneDrive.exe", null, "/background")]
+    public void The_cloud_app_starts_with_its_own_sign_in_options(string exe, string? entry, string expected)
+    {
+        var registry = new FakeRegistry();
+        if (entry != null) registry.SetString(RegistryHive.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Run", "Cloud", entry);
+        Assert.Equal(expected, CloudApp.QuietArguments(registry, _env, @"C:\Program Files\Cloud\" + exe));
     }
 
     [Fact]

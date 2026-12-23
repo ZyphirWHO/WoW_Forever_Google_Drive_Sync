@@ -8,23 +8,57 @@ namespace InterfaceSync.Core.Detection;
 /// </summary>
 public static class CloudApp
 {
+    /// <summary>iCloud for Windows comes from the Microsoft Store: it's started by its app id, not by a path.</summary>
+    internal const string ICloudStoreApp = @"shell:AppsFolder\AppleInc.iCloud_nzyj5cx40ttqa!iCloud";
+    private const string ICloudPackageFolder = @"Packages\AppleInc.iCloud_nzyj5cx40ttqa";
+
+    /// <summary>Whether the provider has a program of its own here. On a Mac, iCloud Drive is part of the system.</summary>
+    public static bool Exists(CloudProvider provider, HostOs os) => provider != CloudProvider.ICloudDrive || os == HostOs.Windows;
+
     /// <summary>
-    /// The installed program's path when it is not running; null when it runs, or when that can't be told: not found
-    /// in its usual place, or iCloud, which is part of macOS and has no single program on Windows.
+    /// What to start when the installed program is not running; null when it runs, or when that can't be told (not
+    /// found in its usual place, or no program of its own).
     /// </summary>
     public static string? InstalledButClosed(IFileSystem fs, IProcessList processes, IUserEnvironment env, CloudProvider provider)
     {
         bool mac = env.Os == HostOs.MacOS;
-        var name = provider switch
+        if (!Exists(provider, env.Os)) return null;
+        string[] names = provider switch
         {
-            CloudProvider.GoogleDrive => mac ? "Google Drive" : "GoogleDriveFS",
-            CloudProvider.OneDrive => "OneDrive",
-            CloudProvider.Dropbox => "Dropbox",
-            _ => null,
+            CloudProvider.OneDrive => ["OneDrive"],
+            CloudProvider.Dropbox => ["Dropbox"],
+            CloudProvider.ICloudDrive => ["iCloudDrive", "iCloudHome"],
+            _ => [mac ? "Google Drive" : "GoogleDriveFS"],
         };
-        if (name == null || processes.GetProcesses(name).Any(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase))) return null;
-        try { return mac ? MacApp(fs, name) : WindowsApp(fs, env, provider, name + ".exe"); }
+        if (processes.GetProcesses(names).Any(p => names.Contains(p.Name, StringComparer.OrdinalIgnoreCase))) return null;
+        try
+        {
+            if (provider == CloudProvider.ICloudDrive)
+                return fs.DirectoryExists(PathUtil.Join(env.LocalAppData, ICloudPackageFolder)) ? ICloudStoreApp : null;
+            return mac ? MacApp(fs, names[0]) : WindowsApp(fs, env, provider, names[0] + ".exe");
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// What to start the program with so that it starts quietly, as at sign-in: the options in its own start-at-sign-in
+    /// entry when there is one, else the ones known for it. Empty on a Mac, where "open" does this.
+    /// </summary>
+    public static string QuietArguments(IRegistry registry, IUserEnvironment env, string program)
+    {
+        if (env.Os == HostOs.MacOS) return "";
+        const string run = @"Software\Microsoft\Windows\CurrentVersion\Run", run32 = @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
+        var exe = PathUtil.Name(program);
+        foreach (var (hive, key) in new[] { (RegistryHive.CurrentUser, run), (RegistryHive.LocalMachine, run), (RegistryHive.LocalMachine, run32) })
+            foreach (var name in registry.GetValueNames(hive, key))
+            {
+                var command = registry.GetString(hive, key, name) ?? "";
+                int at = command.IndexOf("\\" + exe, StringComparison.OrdinalIgnoreCase);
+                if (at >= 0) return command[(at + 1 + exe.Length)..].TrimStart('"').Trim();
+            }
+        return exe.Equals("OneDrive.exe", StringComparison.OrdinalIgnoreCase) ? "/background"
+            : exe.Equals("Dropbox.exe", StringComparison.OrdinalIgnoreCase) ? "/systemstartup"
+            : "";
     }
 
     private static string? MacApp(IFileSystem fs, string name)

@@ -886,7 +886,49 @@ public sealed class SyncService
     private bool _heldNoticeSent;
 
     /// <summary>The cloud app has been closed long enough to say so: nothing goes out or comes in.</summary>
-    public bool CloudAppClosed => ClosedCloudApp != null && _cloudAppClosedSinceUtc is { } since && _clock.UtcNow - since >= CloudAppGrace;
+    public bool CloudAppClosed => ClosedCloudApp != null && !CloudAppOpening && _cloudAppClosedSinceUtc is { } since && _clock.UtcNow - since >= CloudAppGrace;
+
+    /// <summary>Starts a program (path, options). Set by the app; without it the cloud app is never opened automatically.</summary>
+    public Action<string, string>? StartProgram { get; set; }
+
+    /// <summary>How long the cloud app gets to start after it was opened automatically, before the player is told.</summary>
+    public static readonly TimeSpan CloudAppStartTime = TimeSpan.FromMinutes(1);
+
+    /// <summary>Closed again this soon after being opened automatically: the player wants it closed, so it's left alone.</summary>
+    public static readonly TimeSpan CloudAppLeaveAlone = TimeSpan.FromHours(1);
+
+    private DateTime? _cloudAppOpenedUtc;
+    private bool _mayOpenCloudApp;
+
+    private bool CloudAppOpening => _cloudAppOpenedUtc is { } at && _clock.UtcNow - at < CloudAppStartTime
+                                    && _cloudAppClosedSinceUtc is { } since && at >= since;
+
+    /// <summary>
+    /// Opens the cloud app, once each time it's found closed. Never during a game (it could take the screen), while
+    /// syncing is paused, or before setup is done.
+    /// </summary>
+    private void OpenCloudAppIfClosed()
+    {
+        if (!CloudAppClosed || !_mayOpenCloudApp || StartProgram == null || ClosedCloudApp is not { } app) return;
+        if (!Settings.OpenCloudApp || !Settings.SetupComplete || Settings.Paused || _workers.Count == 0) return;
+        if (Watcher.Snapshot().Count > 0) return;
+        _mayOpenCloudApp = false;
+        try
+        {
+            StartProgram(app, CloudApp.QuietArguments(_registry, _env, app));
+            _cloudAppOpenedUtc = _clock.UtcNow;
+            _log.Info($"{ProviderName} wasn't running, so {ProductInfo.Name} opened it.");
+        }
+        catch (Exception e) { _log.Warn($"Couldn't open {ProviderName}: {e.Message}"); }
+    }
+
+    /// <summary>Opens the cloud app because the player asked to. Throws when it can't be started.</summary>
+    public void OpenCloudAppNow()
+    {
+        if (ClosedCloudApp is not { } app || StartProgram == null) return;
+        StartProgram(app, CloudApp.QuietArguments(_registry, _env, app));
+        _log.Info($"Opened {ProviderName}, as you asked.");
+    }
 
     private void CheckCloudApp()
     {
@@ -899,7 +941,12 @@ public sealed class SyncService
             _heldNoticeSent = false;
             return;
         }
-        _cloudAppClosedSinceUtc ??= _clock.UtcNow;
+        if (_cloudAppClosedSinceUtc == null)
+        {
+            _cloudAppClosedSinceUtc = _clock.UtcNow;
+            _mayOpenCloudApp = _cloudAppOpenedUtc is not { } opened || _clock.UtcNow - opened >= CloudAppLeaveAlone;
+        }
+        OpenCloudAppIfClosed();
         if (_cloudAppNoticeUtc == null) NoticeCloudAppClosed();
     }
 

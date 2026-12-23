@@ -80,6 +80,9 @@ public sealed class AppSettings
     /// <summary>Windows: install a new version by itself while the game is closed (off unless the player switches it on).</summary>
     public bool AutoInstallUpdates { get; set; }
 
+    /// <summary>Open the cloud app (Google Drive, OneDrive, Dropbox) when it's found closed.</summary>
+    public bool OpenCloudApp { get; set; } = true;
+
     /// <summary>"Skip this version": no more reminders about this version (a newer one is offered again).</summary>
     public string? SkippedVersion { get; set; }
 

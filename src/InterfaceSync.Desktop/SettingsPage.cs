@@ -99,7 +99,7 @@ internal sealed class SettingsPage : Page
     {
         var s = Service.Settings;
         var u = Host.Updater;
-        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc, s.AutoInstallUpdates, s.SkippedVersion,
+        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc, s.AutoInstallUpdates, s.OpenCloudApp, s.SkippedVersion,
             Host.StartAtLogin?.IsEnabled, Host.StartAtLogin?.SwitchedOffNote, u?.State, u?.Available?.Version, Service.Drive?.MyDrivePath, Service.ProviderName,
             string.Join(",", Service.Versions.Select(v => $"{v.FolderName}{Service.IsEnabled(v)}{Service.RulesFor(v.FolderName).Describe()}")), L.Language);
         if (key == _key) return;
@@ -255,6 +255,19 @@ internal sealed class SettingsPage : Page
             folder != null ? L.F("Your settings are kept in {0}. Only this folder is ever written to.", folder) : L.F("{0} wasn't found. Is its app running and signed in?", service.ProviderName),
             [.. controls]);
         var provider = service.Drive?.Provider ?? service.EffectiveProvider();
+        if (CloudApp.Exists(provider, Os.Host))
+        {
+            var open = Switch(L.F("Open {0} automatically", service.ProviderName), service.Settings.OpenCloudApp);
+            open.IsCheckedChanged += (_, _) =>
+            {
+                var on = open.IsChecked == true;
+                service.SavePreference(s => s.OpenCloudApp = on);
+                service.Log.Info($"Open the cloud app automatically: {(on ? "on" : "off")}.");
+            };
+            yield return Row(Ui.Sync, L.F("Open {0} automatically", service.ProviderName),
+                L.F("Nothing syncs while {0} is closed. If it's closed for a couple of minutes, it's opened for you, but never while you're playing. If you close it again soon after, it stays closed.", service.ProviderName),
+                open);
+        }
         var keep = new List<Control>();
         if (service.CanKeepOnDevice)
             keep.Add(Ui.Button(L.T("Keep on this device"), () =>

@@ -82,6 +82,7 @@ internal sealed class DesktopApp : Application, IAppHost
         AppDomain.CurrentDomain.UnhandledException += (_, e) => _log.Error($"Unexpected error: {e.ExceptionObject}");
         Dispatcher.UIThread.UnhandledException += (_, e) => { _log.Error($"Unexpected error in a window: {e.Exception}"); e.Handled = true; };
         Service = new SyncService(fs, registry, Os.Processes(), env, clock, _log, paths, Environment.MachineName);
+        Service.StartProgram = Actions.StartProgram;
         L.Use(Service.Settings.Language);   // before any window or menu text is made
         _startup = new RememberedStartAtLogin(Os.StartAtLogin(env, fs, registry),
             () => Service.Settings.StartAtLogin, on => Service.SavePreference(s => s.StartAtLogin = on), () => Service.Settings.SetupComplete);

@@ -358,7 +358,7 @@ public sealed class DesktopWindowTests : IDisposable
 
         window.Navigate("Settings");
         var titles = ((SettingsPage)window.PageFor("Settings")).RowTitles;
-        foreach (var t in new[] { "Appearance", "Language", "Notifications", "Pause syncing", "Check for updates automatically", "Interface Sync 9.9.9 is available", "Report a problem", "Run setup again" })
+        foreach (var t in new[] { "Appearance", "Language", "Notifications", "Pause syncing", "Open Google Drive automatically", "Check for updates automatically", "Interface Sync 9.9.9 is available", "Report a problem", "Run setup again" })
             Assert.Contains(t, titles);
         Assert.Contains(titles, t => t.StartsWith("_retail_"));
         window.AllowClose();
