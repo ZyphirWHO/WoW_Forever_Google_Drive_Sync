@@ -31,6 +31,16 @@ public sealed class Manifest
     public static bool SameFile(ManifestEntry a, ManifestEntry b) =>
         a.Size == b.Size && (a.LastWriteUtc - b.LastWriteUtc).Duration() <= TimeTolerance;
 
+    /// <summary>
+    /// Without a cloud app's duplicates ("Name (1).lua.bak"), which versions up to 3.1.0-beta.84 could list as files of
+    /// their own. No computer can rely on having them: which file gets which name differs per computer.
+    /// </summary>
+    public Manifest WithoutConflictCopies() =>
+        Entries.Any(IsCopy) ? new Manifest { Entries = Entries.Where(e => !IsCopy(e)).ToList() } : this;
+
+    private static bool IsCopy(ManifestEntry e) =>
+        FolderScanner.IsConflictCopyName(e.RelativePath[(e.RelativePath.LastIndexOfAny(['\\', '/']) + 1)..]);
+
     /// <summary>Same set of files with the same sizes and times.</summary>
     public bool IsEquivalentTo(Manifest? other)
     {

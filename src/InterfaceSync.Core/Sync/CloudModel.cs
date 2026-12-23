@@ -150,7 +150,12 @@ public sealed class CommitFile
     public static CommitFile? TryRead(IFileSystem fs, string path)
     {
         if (!fs.FileExists(path)) return null;
-        try { return JsonSerializer.Deserialize<CommitFile>(fs.ReadAllText(path), Json.Options); }
+        try
+        {
+            var commit = JsonSerializer.Deserialize<CommitFile>(fs.ReadAllText(path), Json.Options);
+            if (commit != null) commit.Files = commit.ToManifest().WithoutConflictCopies().Entries;
+            return commit;
+        }
         catch (JsonException) { return null; }
         catch (IOException) { return null; }
     }

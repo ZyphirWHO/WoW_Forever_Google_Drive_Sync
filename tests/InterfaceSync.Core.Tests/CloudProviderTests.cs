@@ -99,6 +99,9 @@ public class ConflictCopyNameTests
 
     [Theory]
     [InlineData("macros-cache (1).txt", true)]                                              // Google Drive
+    [InlineData("Gargul (1).lua.bak", true)]                                                // Google Drive, before both endings
+    [InlineData("Gargul.lua (1).bak", true)]
+    [InlineData("Gargul.lua.bak", false)]
     [InlineData("macros-cache (WorkLaptop's conflicted copy 2026-11-18).txt", true)]        // Dropbox
     [InlineData("macros-cache (Case Conflict).txt", true)]                                  // Dropbox
     [InlineData("bindings-cache-TLIT-LT-001.wtf", true)]                                    // OneDrive, dashed PC name

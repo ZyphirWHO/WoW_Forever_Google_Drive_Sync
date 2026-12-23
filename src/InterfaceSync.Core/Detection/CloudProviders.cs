@@ -53,13 +53,17 @@ public abstract class CloudProviderBase : ICloudProvider
 
 public sealed class GoogleDriveProvider(IFileSystem fs, IRegistry registry, IUserEnvironment env, string scratchFolder) : CloudProviderBase(env.Os)
 {
-    // "Name (1).ext", "Name (2)".
-    private static readonly Regex Pattern = new(@"^.+ \(\d+\)(\.[^.\\/ ]+)?$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    // "Name (1).ext", "Name (2)", and with two endings "Name (1).lua.bak" (WoW's own backups).
+    private static readonly Regex Pattern = new(@"^(?<stem>.+) \(\d+\)(?<ext>(\.[^.\\/ ]+){0,2})$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     public override CloudProvider Kind => CloudProvider.GoogleDrive;
     public override DriveDetectionResult Detect(string? userOverride) => new DriveDetector(fs, registry, env, scratchFolder).Detect(userOverride);
     public override bool IsConflictCopy(string name, ISet<string> siblings) => IsConflictName(name);
     public static bool IsConflictName(string name) => Pattern.IsMatch(name);
+
+    /// <summary>The name (or path) a copy was made of: "Name (1).lua.bak" gives "Name.lua.bak". Null for any other name.</summary>
+    public static string? OriginalName(string name) =>
+        Pattern.Match(name) is { Success: true } m ? m.Groups["stem"].Value + m.Groups["ext"].Value : null;
 }
 
 public sealed class OneDriveProvider(IFileSystem fs, IRegistry registry, IUserEnvironment env) : CloudProviderBase(env.Os)

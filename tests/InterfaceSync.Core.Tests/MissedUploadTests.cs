@@ -198,6 +198,73 @@ public sealed class MissedUploadTests : IDisposable
         Assert.Null(pc.ReadSetting(@"PLAYER#1\SavedVariables\Shared (1).lua"));
     }
 
+    /// <summary>
+    /// 2026-12-23: Drive held Gargul's .lua.bak twice. The PC took the second for a file of its own and listed it; the
+    /// laptop then waited for it forever, whichever of the two its Drive showed as "(1)".
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_listed_duplicate_of_a_lua_bak_file_is_not_waited_for(bool swapped)
+    {
+        const string Bak = Shared + ".bak", Copy = @"PLAYER#1\SavedVariables\Shared (1).lua.bak";
+        var pc = _world.Pc("PC");
+        pc.WriteSetting(Shared, "1");
+        pc.WriteSetting(Bak, "0");
+        pc.Sync.Tick();
+        _world.Clock.Advance(Minutes5);
+        var laptop = _world.Pc("Laptop");
+        Assert.Equal(SyncOutcome.Pulled, laptop.Sync.Tick());
+        _world.Clock.Advance(Minutes5);
+        Assert.Equal(SyncOutcome.Pushed, pc.PlaySession((Shared, "from the PC"), (Bak, "newer backup")));
+
+        var older = _world.Clock.UtcNow - TimeSpan.FromHours(8);
+        File.WriteAllText(InCloud(Copy), "the duplicate, older");
+        File.SetLastWriteTimeUtc(InCloud(Copy), older);
+        var commit = Commit();
+        commit.Files.Add(new ManifestEntry(Copy, new FileInfo(InCloud(Copy)).Length, older));
+        commit.Write(new PhysicalFileSystem(), _world.CommitFilePath());
+        if (swapped)
+        {
+            File.Move(InCloud(Bak), InCloud("x"));
+            File.Move(InCloud(Copy), InCloud(Bak));
+            File.Move(InCloud("x"), InCloud(Copy));
+        }
+        else File.Delete(InCloud(Copy));
+
+        Assert.Equal(SyncOutcome.Pulled, laptop.PollAfter(Minutes5));
+        Assert.Equal("from the PC", laptop.ReadSetting(Shared));
+        Assert.Equal("newer backup", laptop.ReadSetting(Bak));
+        Assert.Null(laptop.ReadSetting(Copy));
+        Assert.Equal(SyncOutcome.NothingToDo, laptop.PollAfter(Minutes5));
+        Assert.Equal(SyncOutcome.NothingToDo, pc.PollAfter(Minutes5));
+
+        Assert.Equal(SyncOutcome.Pushed, laptop.PlaySession((Shared, "laptop again"), (Bak, "from the PC")));
+        Assert.DoesNotContain(Commit().Files, f => f.RelativePath == Copy);
+        Assert.Equal(SyncOutcome.Pulled, pc.PollAfter(Minutes5));
+        Assert.Equal("laptop again", pc.ReadSetting(Shared));
+        Assert.Equal("from the PC", pc.ReadSetting(Bak));
+    }
+
+    [Fact]
+    public void A_duplicate_of_the_same_size_is_told_apart_by_its_time()
+    {
+        var pc = _world.Pc("PC");
+        pc.WriteSetting(Shared, "AAA");
+        pc.Sync.Tick();
+        _world.Clock.Advance(Minutes5);
+        var laptop = _world.Pc("Laptop");
+        laptop.Sync.Tick();
+        _world.Clock.Advance(Minutes5);
+        pc.PlaySession((Shared, "BBB"));
+        File.Move(InCloud(Shared), InCloud(@"PLAYER#1\SavedVariables\Shared (1).lua"));
+        File.WriteAllText(InCloud(Shared), "AAA");
+        File.SetLastWriteTimeUtc(InCloud(Shared), _world.Clock.UtcNow - TimeSpan.FromHours(8));
+
+        Assert.Equal(SyncOutcome.Pulled, laptop.PollAfter(Minutes5));
+        Assert.Equal("BBB", laptop.ReadSetting(Shared));
+    }
+
     [Fact]
     public void After_waking_an_upload_first_gives_the_cloud_app_time_but_not_when_shutting_down()
     {

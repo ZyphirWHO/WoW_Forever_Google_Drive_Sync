@@ -132,6 +132,7 @@ public sealed class VersionSync
         _isGameRunning = isGameRunning;
         _timing = timing ?? new SyncTiming();
         State = _states.Load(version.FolderName);
+        State.LocalManifest = State.LocalManifest?.WithoutConflictCopies();
         Status = State.Conflict != null ? SyncStatus.NeedsAttention : SyncStatus.Idle;
     }
 
@@ -1366,13 +1367,9 @@ public sealed class VersionSync
     private string? DuplicateHolding(ManifestEntry wanted, FolderScan scan)
     {
         var path = wanted.RelativePath;
-        int slash = path.LastIndexOfAny(['\\', '/']) + 1, dot = path.LastIndexOf('.');
-        if (dot < slash) dot = path.Length;
-        string stem = path[..dot] + " (", end = ")" + path[dot..];
         foreach (var copy in scan.ConflictCopies)
         {
-            if (!copy.StartsWith(stem, StringComparison.OrdinalIgnoreCase) || !copy.EndsWith(end, StringComparison.OrdinalIgnoreCase)
-                || copy.Length <= stem.Length + end.Length || !copy[stem.Length..^end.Length].All(char.IsAsciiDigit)) continue;
+            if (!path.Equals(GoogleDriveProvider.OriginalName(copy), StringComparison.OrdinalIgnoreCase)) continue;
             var info = _fs.GetFileInfo(PathUtil.FromRelative(Cloud.Account, copy));
             if (!info.IsOnlineOnly && Manifest.SameFile(new ManifestEntry(path, info.Size, info.LastWriteUtc), wanted)) return copy;
         }
@@ -1438,8 +1435,9 @@ public sealed class VersionSync
         foreach (var e in files.Entries)
         {
             bool there = present.TryGetValue(e.RelativePath, out var p);
-            if (there && p!.Size == e.Size) continue;
+            if (there && Manifest.SameFile(p!, e)) continue;
             if (DuplicateHolding(e, scan) is { } copy) { storedAs[e.RelativePath] = copy; continue; }
+            if (there && p!.Size == e.Size) continue;
             awaited[e.RelativePath] = p;
             if (!there)
                 notYet.Add(scan.Links.Contains(e.RelativePath, StringComparer.OrdinalIgnoreCase)
