@@ -104,6 +104,7 @@ public sealed class VersionSync
     private DateTime? _closedAtUtc;
     private string? _lastLoggedProblem;
     private DateTime? _lastTickUtc;
+    private bool _cloudAppClosed;
     private DateTime? _settleUntilUtc;
     private string? _awaitedKey;
     private DateTime _awaitedSinceUtc;
@@ -204,8 +205,25 @@ public sealed class VersionSync
     public bool UploadDue =>
         !Paused && State.Conflict == null && (State.PendingPush || Status is SyncStatus.WaitingAfterClose or SyncStatus.Syncing);
 
+    /// <summary>
+    /// The cloud app isn't running (set by the service before each look). Its folder may be out of date and nothing copied
+    /// there would be uploaded, so uploads wait. Once it runs again it first gets time to bring in newer settings.
+    /// </summary>
+    public bool CloudAppClosed
+    {
+        get => _cloudAppClosed;
+        set
+        {
+            if (_cloudAppClosed && !value) _settleUntilUtc = _clock.UtcNow + _timing.SettleAfterAway;
+            _cloudAppClosed = value;
+        }
+    }
+
+    /// <summary>An upload is being held back because the cloud app isn't running.</summary>
+    public bool HeldByCloudApp => CloudAppClosed && UploadDue && Status == SyncStatus.WaitingForCloud;
+
     /// <summary>The game is running or just closed: worth checking every couple of seconds rather than every 15.</summary>
-    public bool WatchClosely => UploadDue || Status is SyncStatus.GameRunning;
+    public bool WatchClosely => (UploadDue && !CloudAppClosed) || Status is SyncStatus.GameRunning;
 
     /// <summary>
     /// Uploads what the game left behind right away, without the after-close wait (the computer is shutting down).
@@ -557,6 +575,13 @@ public sealed class VersionSync
                 State.PendingPush = false;
                 Save();
                 _log.Info($"{Name}: nothing changed locally, no push needed.");
+            }
+            else if (CloudAppClosed)
+            {
+                if (!State.PendingPush) { State.PendingPush = true; Save(); }
+                LogOnce($"{Name}: {Cloud.ProviderName} isn't running, so the upload waits until it is.");
+                SetStatus(SyncStatus.WaitingForCloud, "Not uploaded yet: your cloud app isn't running");
+                return SyncOutcome.Waiting;
             }
             else if (!manual && _settleUntilUtc is { } until && _clock.UtcNow < until && cloud.CommitId == State.LastCommitId)
             {

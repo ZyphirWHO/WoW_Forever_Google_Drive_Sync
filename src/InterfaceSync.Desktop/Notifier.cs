@@ -5,7 +5,7 @@ using CommunityToolkit.WinUI.Notifications;
 namespace InterfaceSync.Desktop;
 
 /// <summary>What a notification's button does when clicked.</summary>
-internal enum NoticeAction { Open, ChooseWhichToKeep, UpdateNow, ShowActivity, SkipUpdate }
+internal enum NoticeAction { Open, ChooseWhichToKeep, UpdateNow, ShowActivity, SkipUpdate, OpenCloudApp }
 
 /// <summary>
 /// Pop-up notifications. Windows: native notifications (they stay in the notification centre) with buttons, e.g.

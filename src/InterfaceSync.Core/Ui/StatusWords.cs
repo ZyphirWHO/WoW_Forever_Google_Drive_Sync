@@ -97,7 +97,8 @@ public static class StatusWords
     /// (paused, a problem: the state says what's going on).
     /// </summary>
     public static string? ShutdownLine(Service.SyncService service) =>
-        service.UploadDue ? L.T("Uploading your settings: don't shut down yet")
+        service.Workers.Any(w => w.HeldByCloudApp) ? L.F("Not uploaded yet: {0} isn't running", service.ProviderName)
+        : service.UploadDue ? L.T("Uploading your settings: don't shut down yet")
         : service.Workers.Any(w => w.Status == SyncStatus.GameRunning) ? L.T("Game running: your settings upload when you quit")
         : service.State == OverallState.InSync ? L.T("In sync: safe to shut down")
         : null;
@@ -135,6 +136,7 @@ public static class StatusWords
     public static string StateText(SyncService service, DateTime nowUtc) =>
         service.State == OverallState.Paused && service.Settings.PausedUntilUtc is { } until
             ? L.F("Paused until {0}", Until(until, nowUtc))
+            : service.StateText == $"{service.ProviderName} isn't running" ? L.F("{0} isn't running", service.ProviderName)
             : L.T(service.StateText);
 
     /// <summary>A game version's state in the interface language.</summary>

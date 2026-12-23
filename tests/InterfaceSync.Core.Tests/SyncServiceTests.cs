@@ -187,6 +187,97 @@ public sealed class SyncServiceTests : IDisposable
         Assert.Equal(OverallState.InSync, s.State);
     }
 
+    // ---------------------------------------------------------------- the cloud app is closed
+
+    private void InstallGoogleDrive()
+    {
+        var programs = Path.Combine(_root, "Program Files");
+        _env.Variables["ProgramFiles"] = programs;
+        foreach (var version in new[] { "99.0.1.0", "120.0.1.0" })
+        {
+            // Joined as the app does, so it is found on every system the tests run on.
+            var folder = PathUtil.Join(PathUtil.Join(programs, @"Google\Drive File Stream"), version);
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(PathUtil.Join(folder, "GoogleDriveFS.exe"), "exe");
+        }
+    }
+
+    private ProcessEntry RunGoogleDrive()
+    {
+        var p = new ProcessEntry(7, "GoogleDriveFS", null);
+        _processes.Processes.Add(p);
+        return p;
+    }
+
+    [Fact]
+    public void With_Google_Drive_closed_an_upload_waits_says_so_and_goes_out_after_it_opens()
+    {
+        Directory.CreateDirectory(MirrorDrive);
+        InstallGoogleDrive();
+        var drive = RunGoogleDrive();
+        var s = Service(c => c.EnabledVersions["_forever_"] = false);
+        s.Start();
+        s.Poll();
+        var retail = s.Workers.Single();
+        Assert.Equal(OverallState.InSync, s.State);
+        var uploaded = retail.State.LastCommitId;
+        _notices.Clear();
+
+        _processes.Processes.Remove(drive);
+        Launch("_retail_");
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        var file = Path.Combine(_wow, "_retail_", "WTF", "Account", "PLAYER#1", "macros-cache.txt");
+        File.WriteAllText(file, "played with Drive closed");
+        File.SetLastWriteTimeUtc(file, _clock.UtcNow);
+        for (int i = 0; i < 12; i++) PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal("Google Drive isn't running", Assert.Single(_notices).Title);
+        _processes.Processes.Clear();                                   // the game closes
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        PollAfter(s, TimeSpan.FromSeconds(15));
+
+        Assert.Equal(uploaded, CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!.CommitId);
+        Assert.True(s.UploadDue);
+        Assert.False(s.WatchClosely);
+        Assert.Equal(OverallState.NeedsAttention, s.State);
+        Assert.Equal("Not uploaded yet: Google Drive isn't running", StatusWords.ShutdownLine(s));
+        Assert.EndsWith("GoogleDriveFS.exe", s.ClosedCloudApp);
+        Assert.Contains("120.0.1.0", s.ClosedCloudApp);
+        Assert.Equal(["Google Drive isn't running", "Your settings aren't uploaded yet"], _notices.Select(n => n.Title));
+        Assert.DoesNotContain(_notices, n => n.Kind == NoticeKind.Uploaded);
+        s.SyncNow();                                                    // can't help either, and doesn't pretend to
+        Assert.Equal(uploaded, CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!.CommitId);
+        Assert.False(s.FinishUploads(TimeSpan.FromSeconds(1)));         // shutting down: kept for next time
+        Assert.True(retail.State.PendingPush);
+
+        RunGoogleDrive();
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(uploaded, CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!.CommitId);   // newer settings first
+        for (int i = 0; i < 13; i++) PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.NotEqual(uploaded, CommitFile.TryRead(_fs, retail.Cloud.CommitFile)!.CommitId);
+        Assert.Equal(OverallState.InSync, s.State);
+        Assert.Equal(NoticeKind.Uploaded, _notices[^1].Kind);
+    }
+
+    [Fact]
+    public void A_short_restart_of_the_cloud_app_or_one_not_found_raises_no_alarm()
+    {
+        Directory.CreateDirectory(MirrorDrive);
+        var s = Service();
+        s.Start();
+        for (int i = 0; i < 20; i++) PollAfter(s, TimeSpan.FromSeconds(15));      // not in its usual place: can't tell
+        Assert.Null(s.ClosedCloudApp);
+        Assert.Equal(OverallState.InSync, s.State);
+
+        InstallGoogleDrive();
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(OverallState.Waiting, s.State);
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        RunGoogleDrive();
+        PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(OverallState.InSync, s.State);
+        Assert.DoesNotContain(_notices, n => n.Kind == NoticeKind.CloudAppClosed);
+    }
+
     [Fact]
     public void V1_cloud_folder_named_without_underscores_is_found_and_remembered()
     {

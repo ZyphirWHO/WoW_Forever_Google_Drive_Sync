@@ -33,6 +33,19 @@ internal static class Actions
         catch (Exception e) { Dialogs.Message(L.F("Couldn't open {0}: {1}", folder, e.Message), warning: true).Show(); }
     }
 
+    /// <summary>Starts the cloud app (Google Drive, OneDrive, Dropbox) when it's installed but closed.</summary>
+    public static void OpenCloudApp(IAppHost host)
+    {
+        if (host.Service.ClosedCloudApp is not { } app) return;
+        try
+        {
+            if (Os.IsWindows) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(app) { UseShellExecute = true })?.Dispose();
+            else System.Diagnostics.Process.Start("open", ["-a", app]).Dispose();
+            host.Service.Log.Info($"Started {app}, as you asked.");
+        }
+        catch (Exception e) { Dialogs.Message(L.F("Couldn't open {0}: {1}", host.Service.ProviderName, e.Message), warning: true).Show(); }
+    }
+
     public static async void OpenLink(TopLevel? from, Uri page)
     {
         try

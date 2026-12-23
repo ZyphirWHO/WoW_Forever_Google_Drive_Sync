@@ -147,6 +147,9 @@ internal sealed class TrayPanel : Window
             _notice.Children.Add(Ui.MessageBar("InterfaceSyncWarning", Ui.Warning, L.F("{0}: settings changed on two computers", w.Version.FolderName), null,
                 [Ui.Button(L.T("Choose…"), () => { Hide(); Actions.Resolve(null, _host, worker); }, ButtonKind.Primary)], stacked: true));
         }
+        if (service.CloudAppClosed && !service.Settings.Paused)
+            _notice.Children.Add(Ui.MessageBar("InterfaceSyncWarning", Ui.Warning, L.F("{0} isn't running", service.ProviderName), null,
+                [Ui.Button(L.F("Open {0}", service.ProviderName), () => { Hide(); Actions.OpenCloudApp(_host); }, ButtonKind.Primary)], stacked: true));
         if (_host.Updater is { Offers: true, State: UpdateState.Available, Available: { } r })
             _notice.Children.Add(Ui.MessageBar("InterfaceSyncAccent", Ui.Download,
                 r.IsPrerelease ? L.F("Beta {0} is available", r.Version) : L.F("{0} {1} is available", ProductInfo.Name, r.Version), null,

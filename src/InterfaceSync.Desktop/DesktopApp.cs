@@ -326,7 +326,7 @@ internal sealed class DesktopApp : Application, IAppHost
             bool syncing = Service.State == OverallState.Syncing;
             if (syncing != _animation.IsEnabled) _animation.IsEnabled = syncing;
             if (!syncing) _tray.Icon = AppIcons.For(Service.State);
-            _tray.ToolTipText = Service.UploadDue
+            _tray.ToolTipText = Service.UploadDue && !Service.Workers.Any(w => w.HeldByCloudApp)
                 ? $"{ProductInfo.Name}: {L.T("uploading, don't shut down yet")}"
                 : StatusWords.Tooltip(StatusWords.StateText(Service, DateTime.UtcNow), StatusWords.LastSynced(Service.Workers), DateTime.UtcNow);
         }
@@ -361,9 +361,9 @@ internal sealed class DesktopApp : Application, IAppHost
     {
         if (!SyncService.ShouldShow(notice.Kind, Service.Settings.Notifications)) return;
         if (notice.Kind == NoticeKind.Uploaded && !Os.IsWindows) return;   // the menu-bar panel says it instead
-        if (notice.Kind == NoticeKind.OlderSettings && !Os.IsWindows)
+        if ((notice.Kind is NoticeKind.OlderSettings or NoticeKind.CloudAppClosed) && !Os.IsWindows)
         {
-            // Time matters here (quit within minutes), so a Mac, which can't show notifications, gets a window.
+            // Time matters here (quit within minutes, or before walking away), so a Mac, which can't show notifications, gets a window.
             var w = Dialogs.Message(notice.Message, notice.Title, warning: true);
             w.Topmost = true;
             w.Show();
@@ -373,6 +373,7 @@ internal sealed class DesktopApp : Application, IAppHost
         {
             NoticeKind.Conflict => (L.T("Choose which to keep…"), NoticeAction.ChooseWhichToKeep),
             NoticeKind.Downloaded or NoticeKind.KeptLatest => (L.T("See activity"), NoticeAction.ShowActivity),
+            NoticeKind.CloudAppClosed => (L.F("Open {0}", Service.ProviderName), NoticeAction.OpenCloudApp),
             _ => null,
         };
         bool shown = _notifier.Show(notice.Title, notice.Message, NoticeAction.Open, button);
@@ -389,6 +390,7 @@ internal sealed class DesktopApp : Application, IAppHost
                 break;
             case NoticeAction.UpdateNow: InstallUpdate(); break;
             case NoticeAction.SkipUpdate: Updater?.Skip(); break;
+            case NoticeAction.OpenCloudApp: Actions.OpenCloudApp(this); break;
             case NoticeAction.ShowActivity: ShowMain("Activity"); break;
             default: ShowMain(); break;
         }

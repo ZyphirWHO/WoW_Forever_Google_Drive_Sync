@@ -292,7 +292,13 @@ internal sealed class MainWindow : Window
                 string.Join("\n", dups.Take(3).Select(d => $"• \"{d.Name}\" ({L.N(d.FileCount, "{0} file", "{0} files")}, {L.F("last changed {0}", StatusWords.Ago(d.NewestUtc, now))})")),
                 [Ui.Button(L.T("Hide"), () => { foreach (var d in service.Duplicates.ToList()) service.HideDuplicate(d); Refresh(); }, ButtonKind.Ghost),
                  Ui.Button(L.T("Show folder"), () => Actions.OpenFolder(this, service.Duplicates.FirstOrDefault()?.Path ?? ""), ButtonKind.Secondary, Ui.Folder)]));
-        if (service.State == OverallState.NeedsAttention && !service.Workers.Any(w => w.State.Conflict != null))
+        if (service.CloudAppClosed && !service.Settings.Paused)
+            bars.Add(("cloudapp", "InterfaceSyncWarning", Ui.Warning, L.F("{0} isn't running", service.ProviderName),
+                service.Workers.Any(w => w.HeldByCloudApp)
+                    ? L.T("Your settings aren't uploaded yet. They upload by themselves a few minutes after you open it.")
+                    : L.T("Nothing is uploaded or downloaded until you open it."),
+                [Ui.Button(L.F("Open {0}", service.ProviderName), () => Actions.OpenCloudApp(Host), ButtonKind.Primary)]));
+        else if (service.State == OverallState.NeedsAttention && !service.Workers.Any(w => w.State.Conflict != null))
             bars.Add(("attention", "InterfaceSyncError", Ui.Warning, StatusWords.StateText(service, now), null, []));
 
         bars.RemoveAll(b => _dismissed.Contains(b.Id) && b.Id is "updated");

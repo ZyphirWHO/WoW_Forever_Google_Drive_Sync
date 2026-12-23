@@ -29,7 +29,7 @@ public sealed class AppPaths
 /// <summary>The tray icon's colour.</summary>
 public enum OverallState { InSync, Syncing, Waiting, NeedsAttention, Paused }
 
-public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded, Uploaded, OlderSettings, KeptLatest }
+public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFailed, Downloaded, Uploaded, OlderSettings, KeptLatest, CloudAppClosed }
 
 /// <summary>Something the player needs to act on (shown as a Windows notification).</summary>
 public sealed record Notice(NoticeKind Kind, string Title, string Message);
@@ -193,6 +193,7 @@ public sealed class SyncService
                 _log.Info("Syncing resumed (the pause you set has ended).");
             }
             CheckDriveNotice();
+            CheckCloudApp();
             ApplyRules();   // addons installed or removed since the last look (read at most once a minute)
             bool movedAway = CheckMovedAway();
             foreach (var w in movedAway ? [] : _workers)
@@ -201,6 +202,7 @@ public sealed class SyncService
                 w.Tick();
                 NotifyFor(w);
             }
+            NoticeHeldUploads();
             ApplyFirstSyncChoices();
             CheckDuplicates();
         }
@@ -232,6 +234,7 @@ public sealed class SyncService
         if (!Monitor.TryEnter(_gate, wait)) return !UploadDue;
         try
         {
+            CheckCloudApp();
             foreach (var w in _workers)
             {
                 var left = until - _clock.UtcNow;
@@ -261,12 +264,14 @@ public sealed class SyncService
         lock (_gate)
         {
             if (PathsMissing(out var what)) Redetect(reason: what);
+            CheckCloudApp();
             bool movedAway = CheckMovedAway();
             foreach (var w in movedAway ? [] : _workers)
             {
                 w.SyncNow();
                 NotifyFor(w);
             }
+            NoticeHeldUploads();
         }
         UpdateOverall();
     }
@@ -277,6 +282,7 @@ public sealed class SyncService
         SyncOutcome outcome;
         lock (_gate)
         {
+            CheckCloudApp();
             outcome = worker.SyncNow();
             NotifyFor(worker);
             ApplyFirstSyncChoices();
@@ -706,6 +712,7 @@ public sealed class SyncService
     /// <summary>The game just started: read Battle.net's version again, so an update is noticed before it runs.</summary>
     private void OnGameStarted(VersionSync worker)
     {
+        NoticeCloudAppClosed();
         try
         {
             var detector = new WowDetector(_fs, _registry, _env, Paths.Temp);
@@ -868,6 +875,55 @@ public sealed class SyncService
         }
     }
 
+    /// <summary>How long the cloud app may be closed before it counts: it restarts to update, and starts slowly at sign-in.</summary>
+    public static readonly TimeSpan CloudAppGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>The cloud app's program, when it is installed but isn't running (at once, without the grace time).</summary>
+    public string? ClosedCloudApp { get; private set; }
+
+    private DateTime? _cloudAppClosedSinceUtc;
+    private DateTime? _cloudAppNoticeUtc;
+    private bool _heldNoticeSent;
+
+    /// <summary>The cloud app has been closed long enough to say so: nothing goes out or comes in.</summary>
+    public bool CloudAppClosed => ClosedCloudApp != null && _cloudAppClosedSinceUtc is { } since && _clock.UtcNow - since >= CloudAppGrace;
+
+    private void CheckCloudApp()
+    {
+        ClosedCloudApp = Drive is { Found: true } ? CloudApp.InstalledButClosed(_fs, _processes, _env, EffectiveProvider()) : null;
+        foreach (var w in _workers) w.CloudAppClosed = ClosedCloudApp != null;
+        if (ClosedCloudApp == null)
+        {
+            if (_cloudAppNoticeUtc != null || _heldNoticeSent) _log.Info($"{ProviderName} is running again.");
+            _cloudAppClosedSinceUtc = _cloudAppNoticeUtc = null;
+            _heldNoticeSent = false;
+            return;
+        }
+        _cloudAppClosedSinceUtc ??= _clock.UtcNow;
+        if (_cloudAppNoticeUtc == null) NoticeCloudAppClosed();
+    }
+
+    /// <summary>Told once per outage, and again when a game starts later on: playing now would be on older settings.</summary>
+    private void NoticeCloudAppClosed()
+    {
+        if (!CloudAppClosed || Settings.Paused || _workers.Count == 0) return;
+        if (_cloudAppNoticeUtc is { } last && _clock.UtcNow - last < TimeSpan.FromMinutes(30)) return;
+        _cloudAppNoticeUtc = _clock.UtcNow;
+        _log.Warn($"{ProviderName} isn't running, so nothing is uploaded or downloaded until it is.");
+        Raise(new Notice(NoticeKind.CloudAppClosed, L.F("{0} isn't running", ProviderName),
+            L.F("Your settings can't sync until it is. Open {0} before you play, so you have the latest ones from your other computers.", ProviderName)));
+    }
+
+    /// <summary>The game closed and its settings can't go anywhere: said once, however recently the player was told.</summary>
+    private void NoticeHeldUploads()
+    {
+        if (_heldNoticeSent || !CloudAppClosed || Settings.Paused || !_workers.Any(w => w.HeldByCloudApp)) return;
+        _heldNoticeSent = true;
+        _cloudAppNoticeUtc = _clock.UtcNow;
+        Raise(new Notice(NoticeKind.CloudAppClosed, L.T("Your settings aren't uploaded yet"),
+            L.F("{0} isn't running. Open it, and your settings upload by themselves a few minutes later.", ProviderName)));
+    }
+
     private void CheckLog()
     {
         if (_log.WriteFailure is { } failure)
@@ -919,6 +975,8 @@ public sealed class SyncService
         else if (Drive is { Found: false }) (state, text) = (OverallState.Waiting, $"Waiting for {ProviderName}");
         else if (workers.FirstOrDefault(w => w.Status is SyncStatus.NeedsAttention or SyncStatus.Error) is { } bad)
             (state, text) = (OverallState.NeedsAttention, $"{bad.Version.Key}: {bad.StatusText}");
+        else if (CloudAppClosed && !Settings.Paused) (state, text) = (OverallState.NeedsAttention, $"{ProviderName} isn't running");
+        else if (ClosedCloudApp != null && state == OverallState.InSync) (state, text) = (OverallState.Waiting, "Waiting");
         else if (_log.WriteFailure != null) (state, text) = (OverallState.NeedsAttention, "Log can't be written");
         else if (Wow is { Found: true } && workers.Count == 0 && Drive is { Found: true })
             (state, text) = (OverallState.NeedsAttention, "No game version is switched on");
