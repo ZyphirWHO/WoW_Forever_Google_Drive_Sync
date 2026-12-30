@@ -473,8 +473,11 @@ public sealed class VersionSync
     {
         if (State.LocalManifest is not { } last || cloud.Files is not { } cloudFiles) return null;
         var before = _active.Keep(last).ToLookup();
+        // WoW saves by renaming the previous file to .bak or .old, which keeps that file's time: from the session before,
+        // possibly the other computer's. It says nothing about when this session was, and would make them look overlapped.
         static bool Differs(ManifestEntry e, Dictionary<string, ManifestEntry> before) =>
-            !(before.TryGetValue(e.RelativePath, out var b) && Manifest.SameFile(e, b));
+            !e.RelativePath.EndsWith(".bak", StringComparison.OrdinalIgnoreCase) && !e.RelativePath.EndsWith(".old", StringComparison.OrdinalIgnoreCase)
+            && !(before.TryGetValue(e.RelativePath, out var b) && Manifest.SameFile(e, b));
         var mine = local.Manifest.Entries.Where(e => Differs(e, before)).ToList();
         var theirs = _active.Keep(cloudFiles).Entries.Where(e => Differs(e, before)).ToList();
         if (mine.Count == 0) return theirs.Count == 0 ? null : KeepChoice.Cloud;

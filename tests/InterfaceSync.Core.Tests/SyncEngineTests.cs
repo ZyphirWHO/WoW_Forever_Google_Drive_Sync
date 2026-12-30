@@ -44,6 +44,57 @@ public sealed class SyncEngineTests : IDisposable
         return b.Sync.Tick();
     }
 
+    /// <summary>Saves a file as WoW does: the previous one becomes "name.bak" and keeps its old time.</summary>
+    private static void SaveKeepingBak(SimulatedPc pc, string file, string contents)
+    {
+        var path = Path.Combine(pc.AccountPath, file.Replace('\\', Path.DirectorySeparatorChar));
+        if (File.Exists(path)) File.Move(path, path + ".bak", overwrite: true);
+        pc.WriteSetting(file, contents);
+    }
+
+    /// <summary>
+    /// 2026-12-30: the PC uploaded in the morning, then its settings changed once more 30 minutes later without an
+    /// upload. The laptop played all afternoon. Its .bak files carried the PC's morning time, so the sessions looked
+    /// as if they overlapped, and the player was asked every evening.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Bak_files_with_the_earlier_sessions_time_do_not_make_sessions_overlap(bool laptopFirst)
+    {
+        const string Addon = @"PLAYER#1\SavedVariables\Addon.lua", Other = @"PLAYER#1\SavedVariables\Other.lua";
+        var (home, work) = TwoJoinedPcs();
+        var (pc, laptop) = laptopFirst ? (work, home) : (home, work);
+        void Session(SimulatedPc on, string contents)
+        {
+            on.GameRunning = true; on.Sync.Tick();
+            _world.Clock.Advance(TimeSpan.FromMinutes(30));
+            SaveKeepingBak(on, Addon, contents);
+            on.GameRunning = false; on.Sync.Tick();
+            _world.Clock.Advance(TimeSpan.FromSeconds(15));
+            Assert.Equal(SyncOutcome.Pushed, on.Sync.Tick());
+        }
+        Session(pc, "yesterday");
+        _world.Clock.Advance(FiveMinutes);
+        Session(pc, "this morning");
+        Assert.Equal(SyncOutcome.Pulled, laptop.PollAfter(FiveMinutes));
+
+        pc.GameRunning = true; pc.Sync.Tick();                      // left open: WoW saves when it logs out for being idle
+        _world.Clock.Advance(TimeSpan.FromMinutes(30));
+        SaveKeepingBak(pc, Other, "idle logout");
+        _world.Clock.Advance(TimeSpan.FromHours(4));
+        Session(laptop, "afternoon at the office");
+        Assert.True(_world.Clock.UtcNow - File.GetLastWriteTimeUtc(Path.Combine(laptop.AccountPath, "PLAYER#1", "SavedVariables", "Addon.lua.bak")) > TimeSpan.FromHours(5));
+
+        _world.Clock.Advance(TimeSpan.FromHours(1));
+        pc.GameRunning = false; pc.Sync.Tick();
+        Assert.Equal(SyncOutcome.Pulled, pc.PollAfter(TimeSpan.FromSeconds(15)));
+        Assert.Null(pc.Sync.State.Conflict);
+        Assert.Equal("afternoon at the office", pc.ReadSetting(Addon));
+        Assert.Contains(pc.Backups.List("_retail_"), b => File.Exists(Path.Combine(b.Path, "PLAYER#1", "SavedVariables", "Other.lua")));
+        Assert.Equal(SyncOutcome.NothingToDo, laptop.PollAfter(FiveMinutes));
+    }
+
     // ---------------------------------------------------------------- push after close
 
     [Fact]
