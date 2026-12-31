@@ -95,6 +95,41 @@ public sealed class SyncEngineTests : IDisposable
         Assert.Equal(SyncOutcome.NothingToDo, laptop.PollAfter(FiveMinutes));
     }
 
+    /// <summary>
+    /// 2026-12-31: WoW rewrote a file unchanged on the laptop, and the PC's cloud folder kept the old date for it. Each
+    /// computer then listed its own date, so an old file looked like a laptop change from before the PC's last session.
+    /// </summary>
+    [Fact]
+    public void A_file_whose_date_differs_per_computer_does_not_make_sessions_overlap()
+    {
+        const string Same = @"PLAYER#1\chat-cache.txt", Macros = @"PLAYER#1\macros-cache.txt", Bags = @"PLAYER#1\bags.txt";
+        var (pc, laptop) = TwoJoinedPcs();
+        var inCloud = Path.Combine(_world.CloudAccount(), "PLAYER#1", "chat-cache.txt");
+        Assert.Equal(SyncOutcome.Pushed, laptop.PlaySession((Same, "same")));
+        var laptopDate = File.GetLastWriteTimeUtc(inCloud);
+        var pcDate = laptopDate - TimeSpan.FromDays(1);
+
+        File.SetLastWriteTimeUtc(inCloud, pcDate);                  // how the PC's cloud folder shows it
+        Assert.Equal(SyncOutcome.Pulled, pc.PollAfter(FiveMinutes));
+        Assert.Equal(SyncOutcome.Pushed, pc.PlaySession((Macros, "PC, early evening")));
+        File.SetLastWriteTimeUtc(inCloud, laptopDate);              // how the laptop's shows it
+        Assert.Equal(SyncOutcome.Pulled, laptop.PollAfter(FiveMinutes));
+        Assert.Equal(laptopDate, File.GetLastWriteTimeUtc(Path.Combine(laptop.AccountPath, "PLAYER#1", "chat-cache.txt")));
+
+        pc.GameRunning = true; pc.Sync.Tick();
+        _world.Clock.Advance(TimeSpan.FromHours(1));
+        pc.WriteSetting(Bags, "PC, late evening");                  // never uploaded: the PC goes off
+        _world.Clock.Advance(TimeSpan.FromHours(12));
+        Assert.Equal(SyncOutcome.Pushed, laptop.PlaySession((Macros, "laptop, next day")));
+
+        _world.Clock.Advance(TimeSpan.FromHours(1));
+        pc.GameRunning = false; pc.Sync.Tick();
+        Assert.Equal(SyncOutcome.Pulled, pc.PollAfter(TimeSpan.FromSeconds(15)));
+        Assert.Null(pc.Sync.State.Conflict);
+        Assert.Equal("laptop, next day", pc.ReadSetting(Macros));
+        Assert.Contains(pc.Backups.List("_retail_"), b => File.Exists(Path.Combine(b.Path, "PLAYER#1", "bags.txt")));
+    }
+
     // ---------------------------------------------------------------- push after close
 
     [Fact]

@@ -484,7 +484,10 @@ public sealed class VersionSync
         if (theirs.Count == 0) return KeepChoice.Local;
         var gap = _timing.SessionGap;
         if (mine.Min(e => e.LastWriteUtc) > theirs.Max(e => e.LastWriteUtc) + gap) return KeepChoice.Local;
-        if (theirs.Min(e => e.LastWriteUtc) > mine.Max(e => e.LastWriteUtc) + gap) return KeepChoice.Cloud;
+        // A file from before the last sync isn't a change made since: cloud apps don't always pass on a new date for an
+        // unchanged file, so each computer can list its own. Only what the other computer wrote since then is its session.
+        var since = theirs.Where(e => !(e.LastWriteUtc <= State.LastCommitAtUtc)).ToList();
+        if (since.Count > 0 && since.Min(e => e.LastWriteUtc) > mine.Max(e => e.LastWriteUtc) + gap) return KeepChoice.Cloud;
         return null;
     }
 
