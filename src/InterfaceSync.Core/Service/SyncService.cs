@@ -241,8 +241,35 @@ public sealed class SyncService
             var workers = Volatile.Read(ref _workers);
             if (workers.Any(w => w.AfterGameUploadDue))
                 return workers.Any(w => w.AfterGameUploadDue && w.HeldByCloudApp) ? AfterGameStage.CloudAppClosed : AfterGameStage.Copying;
+            if (_gameClosing && workers.Any(w => w.Status == SyncStatus.GameRunning && !w.Paused && w.State.Conflict == null))
+                return ClosedCloudApp != null ? AfterGameStage.CloudAppClosed : AfterGameStage.Copying;
             return ClosedCloudApp == null && workers.Any(w => JustNow(w.UploadedAfterGameUtc)) ? AfterGameStage.Sending : AfterGameStage.None;
         }
+    }
+
+    private volatile bool _gameClosing;
+
+    /// <summary>
+    /// The game's window is gone while its program still finishes saving (or it ended since the last look), so the player
+    /// can be told at once. Nothing is copied until the program has really ended.
+    /// </summary>
+    public bool GameClosing
+    {
+        get => _gameClosing;
+        set
+        {
+            if (_gameClosing == value) return;
+            _gameClosing = value;
+            try { Changed?.Invoke(); } catch (Exception e) { _log.Warn($"Status refresh failed: {e.Message}"); }
+        }
+    }
+
+    /// <summary>The programs of the synced game versions that are running now.</summary>
+    public IReadOnlyList<int> RunningGames()
+    {
+        var workers = Volatile.Read(ref _workers);
+        if (!workers.Any(w => w.Status == SyncStatus.GameRunning)) return [];
+        return Watcher.Snapshot().Where(p => workers.Any(w => GameWatcher.IsRunning(w.Version, [p]))).Select(p => p.Id).ToList();
     }
 
     private bool JustNow(DateTime? utc) => utc is { } at && _clock.UtcNow - at is var ago && ago >= TimeSpan.Zero && ago < CloudSendTime;
@@ -287,8 +314,10 @@ public sealed class SyncService
     /// <summary>The computer is shutting down: <see cref="FinishUploads"/>, then the cloud app's time to send them on.</summary>
     public bool FinishBeforeShutdown(TimeSpan wait, Action<TimeSpan> sleep)
     {
-        bool done = FinishUploads(wait);
         var step = TimeSpan.FromMilliseconds(500);
+        // Quit, but still saving: what it writes last is wanted too.
+        for (var left = wait; left > TimeSpan.Zero && GameClosing && RunningGames().Count > 0; left -= step) sleep(step);
+        bool done = FinishUploads(wait);
         for (var left = CloudSendTime; left > TimeSpan.Zero && CloudSending; left -= step) sleep(step);
         return done;
     }

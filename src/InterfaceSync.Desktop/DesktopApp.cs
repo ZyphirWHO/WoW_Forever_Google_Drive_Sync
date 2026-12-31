@@ -12,6 +12,7 @@ using InterfaceSync.Core.Logging;
 using InterfaceSync.Core.Platform;
 using InterfaceSync.Core.Service;
 using InterfaceSync.Core.Settings;
+using InterfaceSync.Core.Sync;
 using InterfaceSync.Core.Updates;
 
 namespace InterfaceSync.Desktop;
@@ -35,6 +36,9 @@ internal sealed class DesktopApp : Application, IAppHost
     private static readonly HttpClient Http = new();
     private readonly HashSet<string> _autoInstallTried = [];
     private Timer? _timer;
+    private Timer? _closeTimer;
+    private GameCloseWatch? _closeWatch;
+    private int _stepping;
     private FileLog? _log;
     private int _busy;
     private readonly Notifier _notifier = new();
@@ -248,12 +252,37 @@ internal sealed class DesktopApp : Application, IAppHost
     }
 
     /// <summary>Every 15 seconds, or every 2 while a game runs or just closed, so its settings upload within seconds.</summary>
-    private void StartPolling() => _timer ??= new Timer(_ => Poll(), null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+    private void StartPolling()
+    {
+        _closeWatch ??= new GameCloseWatch(new GameProbe(), on => Service.GameClosing = on, () => Next(TimeSpan.Zero));
+        _closeTimer ??= new Timer(_ => WatchForClose(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        _timer ??= new Timer(_ => Poll(), null, TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+    }
+
+    /// <summary>Only while a game runs: notices its window or program closing within a fraction of a second.</summary>
+    private void WatchForClose()
+    {
+        if (Interlocked.Exchange(ref _stepping, 1) == 1) return;
+        try { _closeWatch!.Step(DateTime.UtcNow); }
+        catch (Exception e) { _log?.Warn($"Couldn't watch for the game closing: {e.Message}"); }
+        finally { Interlocked.Exchange(ref _stepping, 0); }
+    }
+
+    private void TrackGames()
+    {
+        var games = Service.RunningGames();
+        // Ended just after the check that still saw it: the watch says so itself, or the next check does.
+        if (games.Count == 0 && Service.Workers.Any(w => w.Status == SyncStatus.GameRunning)) return;
+        _closeWatch!.Track(games);
+        var every = _closeWatch.Watching ? GameCloseWatch.Interval : Timeout.InfiniteTimeSpan;
+        try { _closeTimer?.Change(every, every); }
+        catch (ObjectDisposedException) { }   // quitting
+    }
 
     private void Poll()
     {
         if (Interlocked.Exchange(ref _busy, 1) == 1) { Next(SyncService.FastPollInterval); return; }
-        try { Service.Poll(); _ = Updater?.CheckIfDueAsync(); Dispatcher.UIThread.Post(AutoInstallIfQuiet); }
+        try { Service.Poll(); TrackGames(); _ = Updater?.CheckIfDueAsync(); Dispatcher.UIThread.Post(AutoInstallIfQuiet); }
         catch (Exception e) { _log?.Error($"Unexpected error while syncing: {e}"); }
         finally { Interlocked.Exchange(ref _busy, 0); }
         Next(Service.NextPollIn);
@@ -551,6 +580,7 @@ internal sealed class DesktopApp : Application, IAppHost
     public void Quit()
     {
         _timer?.Dispose();
+        _closeTimer?.Dispose();
         // Let an in-flight copy finish (at most 30 s) so nothing is left half-done.
         SpinWait.SpinUntil(() => Volatile.Read(ref _busy) == 0, TimeSpan.FromSeconds(30));
         FinishUploadsBeforeExit();

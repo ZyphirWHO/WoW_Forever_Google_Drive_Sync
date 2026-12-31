@@ -17,14 +17,14 @@ namespace InterfaceSync.Desktop;
 /// </summary>
 internal sealed class UploadMessage : Window
 {
-    internal static readonly TimeSpan DoneShownFor = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan DoneShownFor = TimeSpan.FromSeconds(7);
 
     private readonly IAppHost _host;
     private readonly ContentControl _icon = new() { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 16, 0) };
     private readonly TextBlock _heading = Ui.Text("", 16, FontWeight.SemiBold);
     private readonly TextBlock _text = Ui.Text("", 13);
     private readonly ProgressBar _progress = new() { Height = 4, MinHeight = 4, IsIndeterminate = true, Margin = new Thickness(0, 14, 0, 0) };
-    private readonly Button _open;
+    private readonly Button _open, _close;
     private AfterGameStage? _shown;
     private DispatcherTimer? _closing;
 
@@ -43,11 +43,11 @@ internal sealed class UploadMessage : Window
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { _icon, new StackPanel { Spacing = 6, Children = { _heading, _text } } } };
         Grid.SetColumn(row.Children[1], 1);
         _open = Ui.Button(L.F("Open {0}", host.Service.ProviderName), () => Actions.OpenCloudApp(_host), ButtonKind.Primary);
-        var hide = Ui.Button(L.T("Hide"), Close);
+        _close = Ui.Button(L.T("Hide"), Close);
         Content = new StackPanel { Margin = new Thickness(22, 20, 22, 16), Children =
         {
             row, _progress,
-            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0), Children = { hide, _open } },
+            new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0), Children = { _close, _open } },
         } };
         Closed += (_, _) => _closing?.Stop();
         Refresh();
@@ -57,8 +57,9 @@ internal sealed class UploadMessage : Window
     {
         var service = _host.Service;
         var stage = service.AfterGame;
-        if (stage == _shown) return;
-        if (stage == AfterGameStage.None && _shown != AfterGameStage.Sending || service.Workers.Any(w => w.Status == SyncStatus.GameRunning))
+        bool playing = service.Workers.Any(w => w.Status == SyncStatus.GameRunning);
+        if (stage == _shown && !(stage == AfterGameStage.None && playing)) return;
+        if (stage == AfterGameStage.None && (_shown != AfterGameStage.Sending || playing))
         {
             // Playing again, nothing had changed, or something else needs the player (which has its own message).
             Dispatcher.UIThread.Post(Close);
@@ -77,6 +78,7 @@ internal sealed class UploadMessage : Window
         bool done = stage == AfterGameStage.None;
         _icon.Content = done ? Ui.Icon(Ui.Cloud, 28, "InterfaceSyncGood") : Ui.Icon(Ui.Warning, 28, "InterfaceSyncWarning");
         _progress.IsVisible = stage is AfterGameStage.Copying or AfterGameStage.Sending;
+        _close.Content = done ? L.T("Close") : L.T("Hide");
         _open.IsVisible = stage == AfterGameStage.CloudAppClosed;
         _closing?.Stop();
         if (!done) return;
@@ -87,5 +89,6 @@ internal sealed class UploadMessage : Window
 
     /// <summary>For tests.</summary>
     internal string Heading => _heading.Text ?? "";
+    internal string CloseLabel => _close.Content as string ?? "";
     internal string Message => _text.Text ?? "";
 }

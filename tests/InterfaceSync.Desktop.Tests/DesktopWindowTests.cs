@@ -381,6 +381,47 @@ public sealed class DesktopWindowTests : IDisposable
         Assert.Equal(TrayClickResult.ClosePanel, clicks.Click(t.AddSeconds(9), true, null));
     }
 
+    private sealed class Probe : IGameProbe
+    {
+        public HashSet<int> Ended { get; } = [];
+        public Dictionary<int, bool?> Windows { get; } = [];
+        public bool HasEnded(int pid) => Ended.Contains(pid);
+        public bool? HasWindow(int pid) => Windows.GetValueOrDefault(pid);
+    }
+
+    [Fact]
+    public void The_game_counts_as_closing_once_its_window_is_gone_but_not_while_starting_or_changing_graphics()
+    {
+        var probe = new Probe();
+        var said = new List<string>();
+        var watch = new GameCloseWatch(probe, on => said.Add(on ? "closing" : "not closing"), () => said.Add("ended"));
+        var t = DateTime.UtcNow;
+        void Step(int ms) => watch.Step(t = t.AddMilliseconds(ms));
+        watch.Track([7]);
+        probe.Windows[7] = false;                         // starting: no window yet
+        for (int i = 0; i < 20; i++) Step(250);
+        probe.Windows[7] = true; Step(250);
+        probe.Windows[7] = false; Step(250);              // the window is replaced
+        probe.Windows[7] = true; Step(250);
+        Assert.Empty(said);
+
+        probe.Windows[7] = false; Step(250); Step(250); Step(250);
+        Assert.Equal(["closing"], said);
+        probe.Ended.Add(7); Step(250); Step(250);
+        Assert.Equal(["closing", "ended"], said);
+        watch.Track([]);
+        Assert.Equal(["closing", "ended", "not closing"], said);
+        Assert.False(watch.Watching);
+
+        said.Clear();                                     // where windows can't be seen (a Mac): once the program ends
+        watch.Track([8, 9]);
+        Step(250);
+        probe.Ended.Add(8); Step(250);
+        Assert.Empty(said);                               // a second copy of the game still runs
+        probe.Ended.Add(9); Step(250);
+        Assert.Equal(["closing", "ended"], said);
+    }
+
     [AvaloniaFact]
     public void Quitting_the_game_shows_dont_shut_down_until_the_cloud_app_had_time()
     {
@@ -395,14 +436,26 @@ public sealed class DesktopWindowTests : IDisposable
         var file = Path.Combine(app, "WTF", "Account", "PLAYER#1", "macros-cache.txt");
         File.WriteAllText(file, "played");
         File.SetLastWriteTimeUtc(file, _clock.UtcNow);
-        _processes.Processes.Clear();
-        _clock.Advance(TimeSpan.FromSeconds(2));
-        service.Poll();
+        Assert.Equal(AfterGameStage.None, service.AfterGame);
+        Assert.Equal([100], service.RunningGames());
+        service.GameClosing = true;                       // its window closed; the program is still saving
         Assert.Equal(AfterGameStage.Copying, service.AfterGame);
 
         var window = new UploadMessage(new Host(service));
         window.Show();
         Assert.Equal("Don't shut down or restart yet", window.Heading);
+        service.Poll();
+        window.Refresh();
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(window.IsVisible);
+        Assert.True(service.UploadDue == false);          // nothing is copied while the program runs
+        _processes.Processes.Clear();
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        service.Poll();
+        service.GameClosing = false;
+        Assert.Equal(AfterGameStage.Copying, service.AfterGame);
+        window.Refresh();
+        Assert.Equal("Hide", window.CloseLabel);
         _clock.Advance(TimeSpan.FromSeconds(4));
         service.Poll();
         window.Refresh();
@@ -413,6 +466,7 @@ public sealed class DesktopWindowTests : IDisposable
         _clock.Advance(SyncService.CloudSendTime);
         window.Refresh();
         Assert.Equal("You can shut down now", window.Heading);
+        Assert.Equal("Close", window.CloseLabel);
         Dispatcher.UIThread.RunJobs();
         Assert.True(window.IsVisible);
         window.Close();
