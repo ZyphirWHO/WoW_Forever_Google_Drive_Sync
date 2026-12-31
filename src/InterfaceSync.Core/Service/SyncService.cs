@@ -34,6 +34,9 @@ public enum NoticeKind { Conflict, SyncFailed, DriveNotFound, WowNotFound, LogFa
 /// <summary>Something the player needs to act on (shown as a Windows notification).</summary>
 public sealed record Notice(NoticeKind Kind, string Title, string Message);
 
+/// <summary>After a game: its settings are being copied, the cloud app is sending them, or the cloud app isn't running.</summary>
+public enum AfterGameStage { None, Copying, Sending, CloudAppClosed }
+
 /// <summary>
 /// Runs everything in one process: detection, one <see cref="VersionSync"/> per enabled game version,
 /// and the 15-second poll. No UI here, so it can be tested without Windows.
@@ -218,8 +221,34 @@ public sealed class SyncService
     /// <summary>A game is running or just closed: the app checks every couple of seconds instead of every 15.</summary>
     public bool WatchClosely => Volatile.Read(ref _workers).Any(w => w.WatchClosely);
 
+    /// <summary>
+    /// How long the cloud app gets to send an upload on. No cloud app tells other programs when it's done, so this is
+    /// time, not proof: Google Drive took 8 to 44 seconds for the real uploads of December 2026.
+    /// </summary>
+    public static readonly TimeSpan CloudSendTime = TimeSpan.FromMinutes(1);
+
+    /// <summary>Settings were just copied to the cloud folder and the cloud app is still sending them on.</summary>
+    public bool CloudSending => ClosedCloudApp == null && Volatile.Read(ref _workers).Any(w => JustNow(w.State.LastPushUtc));
+
+    /// <summary>Shutting down now could leave settings behind: a game is open or just closed, or an upload isn't done.</summary>
+    public bool ShutdownCouldLoseSettings => UploadDue || WatchClosely || CloudSending;
+
+    /// <summary>Where the settings of the game just played are on their way to the cloud.</summary>
+    public AfterGameStage AfterGame
+    {
+        get
+        {
+            var workers = Volatile.Read(ref _workers);
+            if (workers.Any(w => w.AfterGameUploadDue))
+                return workers.Any(w => w.AfterGameUploadDue && w.HeldByCloudApp) ? AfterGameStage.CloudAppClosed : AfterGameStage.Copying;
+            return ClosedCloudApp == null && workers.Any(w => JustNow(w.UploadedAfterGameUtc)) ? AfterGameStage.Sending : AfterGameStage.None;
+        }
+    }
+
+    private bool JustNow(DateTime? utc) => utc is { } at && _clock.UtcNow - at is var ago && ago >= TimeSpan.Zero && ago < CloudSendTime;
+
     /// <summary>How long until the next check.</summary>
-    public TimeSpan NextPollIn => WatchClosely ? FastPollInterval : PollInterval;
+    public TimeSpan NextPollIn => WatchClosely || CloudSending ? FastPollInterval : PollInterval;
 
     public static readonly TimeSpan FastPollInterval = TimeSpan.FromSeconds(2);
 
@@ -254,6 +283,15 @@ public sealed class SyncService
         Raise(new Notice(NoticeKind.KeptLatest, L.F("{0}: kept your latest settings", w.Version.Key), kept.KeptThisComputer
             ? L.F("Settings changed on {0} after {1}'s, so {0}'s were kept. {1}'s are in Backups if you need them.", kept.ThisComputer, kept.OtherComputer)
             : L.F("Settings changed on {0} after this computer's, so {0}'s were kept. This computer's are in Backups if you need them.", kept.OtherComputer)));
+
+    /// <summary>The computer is shutting down: <see cref="FinishUploads"/>, then the cloud app's time to send them on.</summary>
+    public bool FinishBeforeShutdown(TimeSpan wait, Action<TimeSpan> sleep)
+    {
+        bool done = FinishUploads(wait);
+        var step = TimeSpan.FromMilliseconds(500);
+        for (var left = CloudSendTime; left > TimeSpan.Zero && CloudSending; left -= step) sleep(step);
+        return done;
+    }
 
     private void OnUploadedAfterGame(VersionSync w) =>
         Raise(new Notice(NoticeKind.Uploaded, L.T("Your settings are uploaded"),

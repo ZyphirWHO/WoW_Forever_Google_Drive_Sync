@@ -99,7 +99,7 @@ internal sealed class SettingsPage : Page
     {
         var s = Service.Settings;
         var u = Host.Updater;
-        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc, s.AutoInstallUpdates, s.OpenCloudApp, s.SkippedVersion,
+        var key = string.Join("|", _current, s.Theme, Look.IsDark, s.Notifications, s.Language, s.Paused, s.PausedUntilUtc, s.CheckForUpdates, s.LastUpdateCheckUtc, s.AutoInstallUpdates, s.OpenCloudApp, s.ShutdownMessage, s.SkippedVersion,
             Host.StartAtLogin?.IsEnabled, Host.StartAtLogin?.SwitchedOffNote, u?.State, u?.Available?.Version, Service.Drive?.MyDrivePath, Service.ProviderName,
             string.Join(",", Service.Versions.Select(v => $"{v.FolderName}{Service.IsEnabled(v)}{Service.RulesFor(v.FolderName).Describe()}")), L.Language);
         if (key == _key) return;
@@ -202,6 +202,11 @@ internal sealed class SettingsPage : Page
                 : L.T("\"Only when needed\": settings changed in two places, a sync problem, an update, and when your settings are uploaded after you quit the game (so you know it's safe to shut down). \"All\" also tells you when settings arrive from another computer."),
             Choice(L.T("Notifications"), [L.T("All"), L.T("Only when needed"), L.T("None")], (int)Service.Settings.Notifications,
                 i => { Service.SavePreference(s => s.Notifications = (NotificationLevel)i); _key = ""; Refresh(); }));
+
+        var shutdown = Switch(L.T("Don't shut down message"), Service.Settings.ShutdownMessage);
+        shutdown.IsCheckedChanged += (_, _) => { var on = shutdown.IsChecked == true; Service.SavePreference(s => s.ShutdownMessage = on); };
+        yield return Row(Ui.Warning, L.T("Don't shut down message"),
+            L.T("After you quit the game, a small window stays open until your settings have been copied and your cloud app has had a minute to send them."), shutdown);
     }
 
     private IEnumerable<Control> SyncSection()

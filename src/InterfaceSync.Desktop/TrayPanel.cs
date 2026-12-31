@@ -89,9 +89,12 @@ internal sealed class TrayPanel : Window
         Ui.Res(card, Border.BorderBrushProperty, "InterfaceSyncBorder");
         Content = card;
 
-        Deactivated += (_, _) => Hide();
+        Deactivated += (_, _) => { if (IsVisible) HiddenUtc = DateTime.UtcNow; Hide(); };
         KeyDown += (_, e) => { if (e.Key == Key.Escape) { Hide(); e.Handled = true; } };
     }
+
+    /// <summary>When a click elsewhere last hid the panel (a click on the tray icon does that too, before it's reported).</summary>
+    internal DateTime? HiddenUtc { get; private set; }
 
     private void Open(string page)
     {
@@ -127,7 +130,7 @@ internal sealed class TrayPanel : Window
         var last = StatusWords.LastSynced(service.Workers);
         var busy = service.Workers.FirstOrDefault(w => w.Progress != null);
         _detail.Text = busy != null ? $"{busy.Version.FolderName}: {StatusWords.ProgressText(busy)}"
-            : service.UploadDue ? StatusWords.ShutdownLine(service)
+            : service.UploadDue || service.CloudSending ? StatusWords.ShutdownLine(service)
             : service.State == OverallState.InSync ? L.F("Last synced {0}", StatusWords.Ago(last, now)) + " · " + L.T("safe to shut down")
             : StatusWords.StateText(service, now);
         var icon = Ui.Icon(Ui.ToneIcon(tone), 20, Ui.ToneBrush(tone));

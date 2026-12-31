@@ -83,6 +83,9 @@ public sealed class AppSettings
     /// <summary>Open the cloud app (Google Drive, OneDrive, Dropbox) when it's found closed.</summary>
     public bool OpenCloudApp { get; set; } = true;
 
+    /// <summary>After a game, show "Don't shut down yet" until its settings had time to reach the cloud.</summary>
+    public bool ShutdownMessage { get; set; } = true;
+
     /// <summary>"Skip this version": no more reminders about this version (a newer one is offered again).</summary>
     public string? SkippedVersion { get; set; }
 

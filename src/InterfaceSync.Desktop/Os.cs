@@ -33,4 +33,10 @@ internal static class Os
     /// <summary>Per-session names: one Interface Sync per signed-in user.</summary>
     public static readonly string MutexName = IsWindows ? $@"Local\{ProductInfo.Id}" : $"{ProductInfo.Id}-single-instance";
     public static readonly string ShowEventName = $@"Local\{ProductInfo.Id}-ShowStatus";
+
+    /// <summary>The player's own double-click speed on Windows.</summary>
+    public static TimeSpan DoubleClickTime => TimeSpan.FromMilliseconds(OperatingSystem.IsWindows() ? GetDoubleClickTime() : 500);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetDoubleClickTime();
 }

@@ -99,6 +99,7 @@ public static class StatusWords
     public static string? ShutdownLine(Service.SyncService service) =>
         service.Workers.Any(w => w.HeldByCloudApp) ? L.F("Not uploaded yet: {0} isn't running", service.ProviderName)
         : service.UploadDue ? L.T("Uploading your settings: don't shut down yet")
+        : service.CloudSending ? L.F("{0} is sending your settings: don't shut down yet", service.ProviderName)
         : service.Workers.Any(w => w.Status == SyncStatus.GameRunning) ? L.T("Game running: your settings upload when you quit")
         : service.State == OverallState.InSync ? L.T("In sync: safe to shut down")
         : null;

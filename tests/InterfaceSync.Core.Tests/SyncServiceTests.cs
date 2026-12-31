@@ -260,6 +260,51 @@ public sealed class SyncServiceTests : IDisposable
     }
 
     [Fact]
+    public void After_a_game_the_player_is_kept_from_shutting_down_until_the_cloud_app_had_time_to_send()
+    {
+        Directory.CreateDirectory(MirrorDrive);
+        InstallGoogleDrive();
+        RunGoogleDrive();
+        var s = Service();
+        s.Start();
+        for (int i = 0; i < 20; i++) PollAfter(s, TimeSpan.FromSeconds(15));
+        Assert.Equal(AfterGameStage.None, s.AfterGame);
+        Assert.False(s.ShutdownCouldLoseSettings);
+        Assert.Equal("In sync: safe to shut down", StatusWords.ShutdownLine(s));
+
+        void Play(string contents)
+        {
+            Launch("_retail_");
+            PollAfter(s, TimeSpan.FromSeconds(15));
+            Assert.Equal(AfterGameStage.None, s.AfterGame);
+            var file = Path.Combine(_wow, "_retail_", "WTF", "Account", "PLAYER#1", "macros-cache.txt");
+            File.WriteAllText(file, contents);
+            File.SetLastWriteTimeUtc(file, _clock.UtcNow);
+            _processes.Processes.RemoveAll(p => p.Name == "Wow");
+        }
+        Play("evening");
+        PollAfter(s, TimeSpan.FromSeconds(2));
+        Assert.Equal(AfterGameStage.Copying, s.AfterGame);
+        PollAfter(s, TimeSpan.FromSeconds(4));
+        Assert.Equal(AfterGameStage.Sending, s.AfterGame);
+        Assert.True(s.ShutdownCouldLoseSettings);
+        Assert.Equal(SyncService.FastPollInterval, s.NextPollIn);
+        Assert.Equal("Google Drive is sending your settings: don't shut down yet", StatusWords.ShutdownLine(s));
+        PollAfter(s, SyncService.CloudSendTime);
+        Assert.Equal(AfterGameStage.None, s.AfterGame);
+        Assert.False(s.ShutdownCouldLoseSettings);
+
+        // Shutting down before the app even noticed the game closed: copied, then the cloud app gets its time.
+        Play("quit and shut down at once");
+        Assert.True(s.ShutdownCouldLoseSettings);
+        var held = TimeSpan.Zero;
+        Assert.True(s.FinishBeforeShutdown(TimeSpan.FromSeconds(20), t => { held += t; _clock.Advance(t); }));
+        Assert.Equal(SyncService.CloudSendTime, held);
+        var cloud = s.Workers.Single(w => w.Version.FolderName == "_retail_").Cloud.Account;
+        Assert.Equal("quit and shut down at once", File.ReadAllText(Path.Combine(cloud, "PLAYER#1", "macros-cache.txt")));
+    }
+
+    [Fact]
     public void Google_Drive_is_opened_once_when_closed_but_never_during_a_game_or_against_the_players_wish()
     {
         Directory.CreateDirectory(MirrorDrive);

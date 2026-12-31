@@ -37,6 +37,9 @@ public sealed class DesktopWindowTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "is-mac-ui", Guid.NewGuid().ToString("N"));
 
+    private readonly FakeProcessList _processes = new();
+    private readonly FakeClock _clock = new(DateTime.UtcNow);
+
     public void Dispose() { try { Directory.Delete(_root, true); } catch (IOException) { } }
 
     private sealed class Host(SyncService service, InterfaceSync.Core.Updates.Updater? updater = null) : IAppHost
@@ -68,7 +71,7 @@ public sealed class DesktopWindowTests : IDisposable
         var settings = new AppSettings { WowInstallOverride = wow, SetupComplete = setupComplete };
         if (setupComplete) settings.EnabledVersions["_retail_"] = true;
         new SettingsStore(fs, paths.Data).Save(settings);
-        var service = new SyncService(fs, new NoRegistry(), new FakeProcessList(), env, new FakeClock(DateTime.UtcNow), new MemoryLog(), paths, "MacBook");
+        var service = new SyncService(fs, new NoRegistry(), _processes, env, _clock, new MemoryLog(), paths, "MacBook");
         service.Start();
         return (service, myDrive);
     }
@@ -358,10 +361,61 @@ public sealed class DesktopWindowTests : IDisposable
 
         window.Navigate("Settings");
         var titles = ((SettingsPage)window.PageFor("Settings")).RowTitles;
-        foreach (var t in new[] { "Appearance", "Language", "Notifications", "Pause syncing", "Open Google Drive automatically", "Check for updates automatically", "Interface Sync 9.9.9 is available", "Report a problem", "Run setup again" })
+        foreach (var t in new[] { "Appearance", "Language", "Notifications", "Don't shut down message", "Pause syncing", "Open Google Drive automatically", "Check for updates automatically", "Interface Sync 9.9.9 is available", "Report a problem", "Run setup again" })
             Assert.Contains(t, titles);
         Assert.Contains(titles, t => t.StartsWith("_retail_"));
         window.AllowClose();
+    }
+
+    [Fact]
+    public void One_tray_click_opens_the_panel_and_two_open_the_window()
+    {
+        var clicks = new TrayClicks(TimeSpan.FromMilliseconds(500));
+        var t = DateTime.UtcNow;
+        Assert.Equal(TrayClickResult.OpenPanel, clicks.Click(t, false, null));
+        Assert.Equal(TrayClickResult.OpenWindow, clicks.Click(t.AddMilliseconds(200), true, null));
+        // A new click afterwards starts again; a click while the panel is open closes it (the press already hid it).
+        Assert.Equal(TrayClickResult.OpenPanel, clicks.Click(t.AddSeconds(1), false, t.AddMilliseconds(200)));
+        Assert.Equal(TrayClickResult.ClosePanel, clicks.Click(t.AddSeconds(5), false, t.AddMilliseconds(4900)));
+        Assert.Equal(TrayClickResult.OpenWindow, clicks.Click(t.AddMilliseconds(5300), false, t.AddMilliseconds(4900)));
+        Assert.Equal(TrayClickResult.ClosePanel, clicks.Click(t.AddSeconds(9), true, null));
+    }
+
+    [AvaloniaFact]
+    public void Quitting_the_game_shows_dont_shut_down_until_the_cloud_app_had_time()
+    {
+        var (service, _) = MakeService(setupComplete: true);
+        service.Poll();
+        _clock.Advance(TimeSpan.FromMinutes(5));
+        service.Poll();
+        var app = service.Workers.Single().Version.FolderPath;
+        _processes.Processes.Add(new ProcessEntry(100, "World of Warcraft", Path.Combine(app, "World of Warcraft.app", "Contents", "MacOS", "World of Warcraft")));
+        _clock.Advance(TimeSpan.FromSeconds(15));
+        service.Poll();
+        var file = Path.Combine(app, "WTF", "Account", "PLAYER#1", "macros-cache.txt");
+        File.WriteAllText(file, "played");
+        File.SetLastWriteTimeUtc(file, _clock.UtcNow);
+        _processes.Processes.Clear();
+        _clock.Advance(TimeSpan.FromSeconds(2));
+        service.Poll();
+        Assert.Equal(AfterGameStage.Copying, service.AfterGame);
+
+        var window = new UploadMessage(new Host(service));
+        window.Show();
+        Assert.Equal("Don't shut down or restart yet", window.Heading);
+        _clock.Advance(TimeSpan.FromSeconds(4));
+        service.Poll();
+        window.Refresh();
+        Assert.Equal("Don't shut down or restart yet", window.Heading);
+        Assert.StartsWith("Google Drive is sending your WoW settings.", window.Message);
+        Dispatcher.UIThread.RunJobs();
+        if (Environment.GetEnvironmentVariable("UPLOAD_MESSAGE_PNG") is { } png) window.CaptureRenderedFrame()!.Save(png);
+        _clock.Advance(SyncService.CloudSendTime);
+        window.Refresh();
+        Assert.Equal("You can shut down now", window.Heading);
+        Dispatcher.UIThread.RunJobs();
+        Assert.True(window.IsVisible);
+        window.Close();
     }
 
     [AvaloniaFact]
@@ -371,6 +425,9 @@ public sealed class DesktopWindowTests : IDisposable
         service.Poll();
         var panel = new TrayPanel(new Host(service));
         panel.Show();
+        panel.Refresh();
+        Assert.Equal("Google Drive is sending your settings: don't shut down yet", panel.Detail);
+        _clock.Advance(SyncService.CloudSendTime);
         panel.Refresh();
         Dispatcher.UIThread.RunJobs();
         Assert.Equal("Everything is in sync", panel.Headline);

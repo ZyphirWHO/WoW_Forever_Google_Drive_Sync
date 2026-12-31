@@ -17,13 +17,16 @@ using InterfaceSync.Core.Updates;
 namespace InterfaceSync.Desktop;
 
 /// <summary>
-/// The app on Windows and macOS: the icon by the clock (click: the panel; Windows right-click: the menu), the
+/// The app on Windows and macOS: the icon by the clock (click: the panel; double-click: the window; Windows right-click: the menu), the
 /// 15-second poll, the main window, setup, notifications and updates. All sync work runs off the UI thread.
 /// </summary>
 internal sealed class DesktopApp : Application, IAppHost
 {
     private TrayIcon? _tray;
     private TrayPanel? _panel;
+    private readonly TrayClicks _trayClicks = new(Os.DoubleClickTime);
+    private UploadMessage? _uploadMessage;
+    private bool _uploadMessageClosed;   // the player closed it: not shown again for this game
     private MainWindow? _main;
     private NativeMenuItem? _pauseItem, _darkItem, _statusItem, _updateItem;
     private NativeMenu? _menu;
@@ -97,7 +100,7 @@ internal sealed class DesktopApp : Application, IAppHost
         BuildTray();
         ListenForShowRequests();
         // Shutting down right after quitting the game: upload first (Windows asks programs; a Mac asks the app to quit).
-        _shutdownGuard = ShutdownGuard.Start(() => Service.UploadDue, () => Service.FinishUploads(TimeSpan.FromSeconds(20)),
+        _shutdownGuard = ShutdownGuard.Start(() => Service.ShutdownCouldLoseSettings, () => Service.FinishBeforeShutdown(TimeSpan.FromSeconds(20), Thread.Sleep),
             L.T("Uploading your WoW settings…"), m => _log.Info(m));
         desktop.ShutdownRequested += (_, _) => FinishUploadsBeforeExit();
         Run(Service.Start, AfterStart);
@@ -108,8 +111,8 @@ internal sealed class DesktopApp : Application, IAppHost
     private void BuildTray()
     {
         _tray = new TrayIcon { Icon = AppIcons.For(OverallState.Waiting), ToolTipText = $"{ProductInfo.Name}: {L.T("starting")}", IsVisible = true };
-        // Click: the panel. On Windows a right-click also opens the classic menu; a Mac's menu-bar icon shows the panel.
-        _tray.Clicked += (_, _) => TogglePanel();
+        // Click: the panel; double-click: the window. On Windows a right-click also opens the classic menu; a Mac's menu-bar icon shows the panel.
+        _tray.Clicked += (_, _) => OnTrayClicked();
         if (Os.IsWindows) _tray.Menu = BuildMenu();
         TrayIcon.SetIcons(this, new TrayIcons { _tray });
         _animation.Tick += (_, _) =>
@@ -173,12 +176,16 @@ internal sealed class DesktopApp : Application, IAppHost
         }
     }
 
-    private void TogglePanel()
+    private void OnTrayClicked()
     {
         if (Service == null) return;
         _panel ??= new TrayPanel(this);
-        if (_panel.IsVisible) { _panel.Hide(); return; }
-        _panel.ShowNearClock();
+        switch (_trayClicks.Click(DateTime.UtcNow, _panel.IsVisible, _panel.HiddenUtc))
+        {
+            case TrayClickResult.OpenPanel: _panel.ShowNearClock(); break;
+            case TrayClickResult.ClosePanel: _panel.Hide(); break;
+            case TrayClickResult.OpenWindow: _panel.Hide(); ShowMain(); break;
+        }
     }
 
     // ------------------------------------------------------------------ start-up
@@ -263,8 +270,8 @@ internal sealed class DesktopApp : Application, IAppHost
     {
         try
         {
-            if (Service?.UploadDue != true) return;
-            _log?.Info("Closing with settings still to upload: uploading them first.");
+            if (Service == null || !(Service.UploadDue || Service.WatchClosely)) return;   // also a game closed since the last look
+            _log?.Info("Closing: uploading what a closed game left behind first.");
             Service.FinishUploads(TimeSpan.FromSeconds(20));
         }
         catch (Exception e) { _log?.Error($"Upload before closing failed: {e.Message}"); }
@@ -327,7 +334,7 @@ internal sealed class DesktopApp : Application, IAppHost
             bool syncing = Service.State == OverallState.Syncing;
             if (syncing != _animation.IsEnabled) _animation.IsEnabled = syncing;
             if (!syncing) _tray.Icon = AppIcons.For(Service.State);
-            _tray.ToolTipText = Service.UploadDue && !Service.Workers.Any(w => w.HeldByCloudApp)
+            _tray.ToolTipText = (Service.UploadDue || Service.CloudSending) && !Service.Workers.Any(w => w.HeldByCloudApp)
                 ? $"{ProductInfo.Name}: {L.T("uploading, don't shut down yet")}"
                 : StatusWords.Tooltip(StatusWords.StateText(Service, DateTime.UtcNow), StatusWords.LastSynced(Service.Workers), DateTime.UtcNow);
         }
@@ -335,6 +342,18 @@ internal sealed class DesktopApp : Application, IAppHost
         if (_pauseItem != null) _pauseItem.Header = Service.Settings.Paused ? L.T("Syncing paused") : L.T("Pause syncing");
         if (_panel?.IsVisible == true) _panel.Refresh();
         _main?.Refresh();
+        ShowUploadMessage();
+    }
+
+    /// <summary>"Don't shut down yet" after a game, until its settings had time to reach the cloud.</summary>
+    private void ShowUploadMessage()
+    {
+        if (_uploadMessage != null) { _uploadMessage.Refresh(); return; }
+        if (Service.AfterGame == AfterGameStage.None) { _uploadMessageClosed = false; return; }
+        if (_uploadMessageClosed || !Service.Settings.ShutdownMessage || Service.Settings.Notifications == NotificationLevel.Off) return;
+        var w = _uploadMessage = new UploadMessage(this);
+        w.Closed += (_, _) => { _uploadMessage = null; _uploadMessageClosed = Service.AfterGame != AfterGameStage.None; };
+        w.Show();
     }
 
     /// <summary>The sun/moon switch: light ⇄ dark.</summary>
@@ -361,7 +380,7 @@ internal sealed class DesktopApp : Application, IAppHost
     private void ShowNotice(Notice notice)
     {
         if (!SyncService.ShouldShow(notice.Kind, Service.Settings.Notifications)) return;
-        if (notice.Kind == NoticeKind.Uploaded && !Os.IsWindows) return;   // the menu-bar panel says it instead
+        if (notice.Kind == NoticeKind.Uploaded && (!Os.IsWindows || _uploadMessage != null)) return;   // the window or the menu-bar panel says it instead
         if ((notice.Kind is NoticeKind.OlderSettings or NoticeKind.CloudAppClosed) && !Os.IsWindows)
         {
             // Time matters here (quit within minutes, or before walking away), so a Mac, which can't show notifications, gets a window.
@@ -538,6 +557,7 @@ internal sealed class DesktopApp : Application, IAppHost
         _log?.Info($"{ProductInfo.Name} stopped.");
         if (_tray != null) _tray.IsVisible = false;
         _panel?.Close();
+        _uploadMessage?.Close();
         _main?.AllowClose();
         _showEvent?.Dispose();
         _desktop?.Shutdown();

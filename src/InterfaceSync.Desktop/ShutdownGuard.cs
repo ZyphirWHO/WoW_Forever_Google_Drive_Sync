@@ -4,8 +4,8 @@ namespace InterfaceSync.Desktop;
 
 /// <summary>
 /// Windows: when the computer shuts down, restarts or signs out, Windows asks every program first. If settings the
-/// game wrote as it closed haven't been uploaded yet, this holds the shutdown for the few seconds the upload takes,
-/// with "Uploading your WoW settings…" on Windows' "closing apps" screen. Windows lets the player "Shut down anyway",
+/// game wrote as it closed haven't been uploaded yet, this holds the shutdown while they upload,
+/// and the minute the cloud app gets to send them on, with "Uploading your WoW settings…" on Windows' "closing apps" screen. Windows lets the player "Shut down anyway",
 /// and gives up waiting on its own after a while, so it can never keep the computer on.
 /// A hidden top-level window of its own receives the question, so it works with no window open.
 /// </summary>
@@ -65,9 +65,10 @@ internal sealed class ShutdownGuard
         {
             try
             {
-                if (_uploadDue())
+                if (!_uploadDue()) _log("Windows is shutting down. Nothing was waiting to upload.");
+                else
                 {
-                    _log("Windows is shutting down with settings still to upload: uploading them first.");
+                    _log("Windows is shutting down with settings that may not be in the cloud yet: finishing that first.");
                     ShutdownBlockReasonCreate(hwnd, _reason);
                     try { _log(_finishUploads() ? "Uploaded before shutdown." : "Couldn't upload everything before shutdown; it's uploaded when the computer starts again."); }
                     finally { ShutdownBlockReasonDestroy(hwnd); }

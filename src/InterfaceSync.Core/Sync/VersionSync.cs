@@ -206,6 +206,12 @@ public sealed class VersionSync
     public bool UploadDue =>
         !Paused && State.Conflict == null && (State.PendingPush || Status is SyncStatus.WaitingAfterClose or SyncStatus.Syncing);
 
+    /// <summary>The game was just played here and what it saved still has to be uploaded (not an upload left from before a restart).</summary>
+    public bool AfterGameUploadDue => _afterGame && UploadDue && Status != SyncStatus.GameRunning;
+
+    /// <summary>When the settings from the game just played were copied to the cloud folder; null once a game runs again.</summary>
+    public DateTime? UploadedAfterGameUtc { get; private set; }
+
     /// <summary>
     /// The cloud app isn't running (set by the service before each look). Its folder may be out of date and nothing copied
     /// there would be uploaded, so uploads wait. Once it runs again it first gets time to bring in newer settings.
@@ -261,6 +267,7 @@ public sealed class VersionSync
         if (outcome is SyncOutcome.Waiting or SyncOutcome.Busy) return outcome;
         if (_afterGame && outcome == SyncOutcome.Pushed)
         {
+            UploadedAfterGameUtc = _clock.UtcNow;
             try { UploadedAfterGame?.Invoke(this); }
             catch (Exception e) { _log.Warn($"{Name}: {e.Message}"); }
         }
@@ -328,6 +335,7 @@ public sealed class VersionSync
                 }
                 _wasRunning = true;
                 _closedAtUtc = null;
+                UploadedAfterGameUtc = null;
                 SetStatus(SyncStatus.GameRunning, _olderThan != null ? "Game running on older settings: quit it to get the newer ones" : "Game running");
                 return SyncOutcome.Waiting;
             }
